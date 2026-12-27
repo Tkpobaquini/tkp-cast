@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TKP Cast</string>
+    <string name="app_subtitle">Transmisión directa de pantalla para TKP Live</string>
+    <string name="badge_beta">Solo video · H.264 · 30 FPS</string>
+    <string name="label_code">Código de transmisión</string>
+    <string name="hint_code">Pega el código de un solo uso</string>
+    <string name="helper_code">Abre esta app desde la sala en tkpverse.com o pega el código (expira en 60 s).</string>
+    <string name="privacy_warning">Al transmitir se verá todo lo que aparezca en tu pantalla (incluidas notificaciones). En Android 14+ puedes elegir una sola app si el sistema lo ofrece.</string>
+    <string name="btn_start_broadcast">Transmitir pantalla</string>
+    <string name="btn_validating">Verificando código…</string>
+    <string name="btn_stop">Detener</string>
+    <string name="badge_connecting">Conectando…</string>
+    <string name="badge_live">EN VIVO</string>
+    <string name="badge_stopping">Deteniendo…</string>
+    <string name="live_specs_format">%1$d×%2$d · %3$d FPS · H.264 · Sin audio</string>
+    <string name="status_code_loaded">Código cargado desde TKPverse. Toca Transmitir pantalla.</string>
+    <string name="status_validating_code">Canjeando código con TKPverse…</string>
+    <string name="status_starting_capture">Preparando captura de pantalla…</string>
+    <string name="status_stopped">Transmisión detenida.</string>
+    <string name="status_projection_cancelled">Captura cancelada. Como el código es de un solo uso, genera uno nuevo en TKPverse si deseas reintentar.</string>
+    <string name="status_projection_revoked">Se detuvo la captura de pantalla desde el sistema.</string>
+    <string name="status_removed_from_slot">Fuiste retirado del slot por el anfitrión. Transmisión detenida.</string>
+    <string name="status_duplicate_identity">Se inició otra transmisión con tu cuenta. Esta sesión se cerró.</string>
+    <string name="status_room_closed">La sala se cerró. Transmisión detenida.</string>
+    <string name="status_disconnected">Se desconectó de la sala. Transmisión detenida sin reconexión automática.</string>
+    <string name="warn_notification_denied">Permiso de notificaciones denegado: es posible que no veas el botón Detener en la barra de estado.</string>
+    <string name="error_empty_code">Ingresa o abre un código de TKPverse antes de transmitir.</string>
+    <string name="error_foreground_service">No se pudo iniciar el servicio de captura de pantalla.</string>
+    <string name="error_missing_projection">Faltan datos de sesión o permiso de pantalla. Genera un código nuevo en TKPverse.</string>
+    <string name="error_projection_denied">El sistema denegó la captura de pantalla. Intenta con un código nuevo.</string>
+    <string name="error_broadcast_failed">No se pudo iniciar la transmisión. Revisa tu conexión e inténtalo con un código nuevo.</string>
+    <string name="notif_channel_name">Transmisión TKP Cast</string>
+    <string name="notif_channel_desc">Mantiene activa la captura de pantalla hacia TKP Live y permite detenerla.</string>
+    <string name="notif_connecting">Conectando a TKP Live…</string>
+    <string name="notif_live_format">Transmitiendo pantalla (%1$d×%2$d · %3$d FPS)</string>
+</resources>

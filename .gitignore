@@ -1,0 +1,21 @@
+# Build outputs & Gradle cache
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+
+# Local machine & IDE config
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Keystores & signing secrets
+*.jks
+*.keystore
+*.p12
+*.pepk
+signing.properties
+keystore.properties
