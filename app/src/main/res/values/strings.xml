@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">TKP Cast</string>
     <string name="app_subtitle">Transmisión directa para TKP Live</string>
+    <string name="btn_update_format">Actualizar a %1$s</string>
 
     <string name="badge_beta">Solo video · H.264 · 30 FPS</string>
     <string name="badge_mode_player">Jugador · Pantalla · H.264 · 30 FPS</string>
@@ -36,6 +37,10 @@
     <string name="btn_cam_on">Cámara ON</string>
     <string name="btn_cam_off">Cámara OFF</string>
     <string name="btn_flip_camera">Voltear</string>
+    <string name="label_caster_background">Fondo:</string>
+    <string name="bg_mode_normal">Normal</string>
+    <string name="bg_mode_chroma">Croma OBS</string>
+    <string name="bg_mode_blur">Blur</string>
 
     <string name="badge_connecting">Conectando…</string>
     <string name="badge_live">EN VIVO</string>

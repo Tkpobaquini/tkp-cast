@@ -99,12 +99,12 @@ jobs:
           if [ -f gradle/wrapper/gradle-wrapper.jar ] && [ -f gradlew ]; then
             chmod +x gradlew
             ./gradlew assembleRelease --no-daemon \
-              -PversionCode="${{ github.run_number }}" \
-              -PversionName="${{ steps.version.outputs.name }}"
+              -PappVersionCode="${{ github.run_number }}" \
+              -PappVersionName="${{ steps.version.outputs.name }}"
           else
             gradle assembleRelease --no-daemon \
-              -PversionCode="${{ github.run_number }}" \
-              -PversionName="${{ steps.version.outputs.name }}"
+              -PappVersionCode="${{ github.run_number }}" \
+              -PappVersionName="${{ steps.version.outputs.name }}"
           fi
 
       - name: Remove temporary keystore

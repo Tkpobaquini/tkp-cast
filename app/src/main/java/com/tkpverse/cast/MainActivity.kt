@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -37,6 +38,8 @@ class MainActivity : AppCompatActivity() {
 
     private var initializedForRoom: Room? = null
     private var currentRenderedTrack: RemoteVideoTrack? = null
+    private var availableUpdate: UpdateInfo? = null
+    private var updatingBackgroundToggle = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -135,10 +138,14 @@ class MainActivity : AppCompatActivity() {
         binding.btnStopBroadcast.setOnClickListener {
             stopActiveSession()
         }
+        binding.btnUpdateAvailable.setOnClickListener {
+            openUpdateDownload()
+        }
 
         applySelectedModeUi(selectedMode)
         handleDeepLink(intent)
         observeSessionState()
+        checkForAppUpdateOnce()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -182,6 +189,20 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnBoothDisconnect.setOnClickListener {
             stopActiveSession()
+        }
+        binding.backgroundToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || updatingBackgroundToggle) return@addOnButtonCheckedListener
+            val bgMode = when (checkedId) {
+                R.id.btnBgChroma -> CasterBackgroundMode.CHROMA_GREEN
+                R.id.btnBgBlur -> CasterBackgroundMode.BLUR
+                else -> CasterBackgroundMode.NONE
+            }
+            CastSessionStore.setBackgroundMode(bgMode)
+            val intent = Intent(this, ScreenShareService::class.java).apply {
+                action = ScreenShareService.ACTION_SET_BACKGROUND_MODE
+                putExtra(ScreenShareService.EXTRA_BACKGROUND_MODE, bgMode.id)
+            }
+            startService(intent)
         }
 
         binding.gameVolumeSlider.addOnChangeListener { _, value, fromUser ->
@@ -435,6 +456,11 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+                launch {
+                    CastSessionStore.backgroundMode.collect { bgMode ->
+                        syncBackgroundToggle(bgMode)
+                    }
+                }
             }
         }
     }
@@ -506,6 +532,7 @@ class MainActivity : AppCompatActivity() {
                     binding.btnToggleMic.isEnabled = false
                     binding.btnToggleCamera.isEnabled = false
                     binding.btnSwitchCamera.isEnabled = false
+                    setBackgroundToggleEnabled(false)
                     binding.btnBoothDisconnect.isEnabled = false
                 } else {
                     binding.standardScroll.visibility = View.VISIBLE
@@ -536,10 +563,12 @@ class MainActivity : AppCompatActivity() {
         binding.btnToggleCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
         binding.btnSwitchCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
         binding.boothCameraState.visibility = if (showCameraControls) View.VISIBLE else View.GONE
+        binding.backgroundModeRow.visibility = if (showCameraControls) View.VISIBLE else View.GONE
 
         binding.btnToggleMic.isEnabled = false
         binding.btnToggleCamera.isEnabled = false
         binding.btnSwitchCamera.isEnabled = false
+        setBackgroundToggleEnabled(false)
         binding.btnBoothDisconnect.isEnabled = true
     }
 
@@ -581,11 +610,14 @@ class MainActivity : AppCompatActivity() {
         binding.btnToggleCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
         binding.btnSwitchCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
         binding.boothCameraState.visibility = if (showCameraControls) View.VISIBLE else View.GONE
+        binding.backgroundModeRow.visibility = if (showCameraControls) View.VISIBLE else View.GONE
 
         if (showCameraControls) {
             binding.btnToggleCamera.isEnabled = true
             binding.btnSwitchCamera.isEnabled = state.isCameraEnabled
             binding.btnSwitchCamera.alpha = if (state.isCameraEnabled) 1f else 0.45f
+            setBackgroundToggleEnabled(true)
+            syncBackgroundToggle(state.backgroundMode)
 
             if (state.isCameraEnabled) {
                 val cyanColor = ContextCompat.getColor(this, R.color.accent_cyan)
@@ -614,6 +646,27 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnBoothDisconnect.isEnabled = true
         renderMicMeter(CastSessionStore.micMeter.value)
+    }
+
+    private fun syncBackgroundToggle(bgMode: CasterBackgroundMode) {
+        val targetId = when (bgMode) {
+            CasterBackgroundMode.CHROMA_GREEN -> R.id.btnBgChroma
+            CasterBackgroundMode.BLUR -> R.id.btnBgBlur
+            CasterBackgroundMode.NONE -> R.id.btnBgNone
+        }
+        if (binding.backgroundToggleGroup.checkedButtonId == targetId) return
+        updatingBackgroundToggle = true
+        try {
+            binding.backgroundToggleGroup.check(targetId)
+        } finally {
+            updatingBackgroundToggle = false
+        }
+    }
+
+    private fun setBackgroundToggleEnabled(enabled: Boolean) {
+        binding.btnBgNone.isEnabled = enabled
+        binding.btnBgChroma.isEnabled = enabled
+        binding.btnBgBlur.isEnabled = enabled
     }
 
     private fun renderMicMeter(meter: MicMeterState) {
@@ -733,6 +786,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun checkForAppUpdateOnce() {
+        val knownUpdate = cachedUpdate
+        if (knownUpdate != null) {
+            showUpdateButton(knownUpdate)
+            return
+        }
+        if (updateCheckExecuted) return
+        updateCheckExecuted = true
+
+        lifecycleScope.launch {
+            val update = UpdateChecker.checkForUpdate()
+            if (update != null) {
+                cachedUpdate = update
+                showUpdateButton(update)
+            }
+        }
+    }
+
+    private fun showUpdateButton(update: UpdateInfo) {
+        availableUpdate = update
+        binding.btnUpdateAvailable.text = getString(R.string.btn_update_format, update.tagName)
+        binding.btnUpdateAvailable.visibility = View.VISIBLE
+    }
+
+    private fun openUpdateDownload() {
+        val downloadUrl = availableUpdate?.downloadUrl ?: return
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl))
+            startActivity(viewIntent)
+        } catch (_: Exception) {
+            // Sin navegador disponible: ignorar sin cerrar la app.
+        }
+    }
+
     private fun showInlineStatus(message: String, isError: Boolean) {
         binding.statusText.visibility = View.VISIBLE
         binding.statusText.text = message
@@ -743,5 +830,11 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val DEEP_LINK_SCHEME = "tkpcast"
         private const val DEEP_LINK_HOST = "join"
+
+        @Volatile
+        private var updateCheckExecuted = false
+
+        @Volatile
+        private var cachedUpdate: UpdateInfo? = null
     }
 }

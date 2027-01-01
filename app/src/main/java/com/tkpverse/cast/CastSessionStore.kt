@@ -55,6 +55,7 @@ sealed interface CastUiState {
         val isMicMuted: Boolean = false,
         val isCameraEnabled: Boolean = false,
         val isFrontCamera: Boolean = true,
+        val backgroundMode: CasterBackgroundMode = CasterBackgroundMode.NONE,
         val audioRoute: AudioRouteInfo = AudioRouteInfo(),
     ) : CastUiState
 
@@ -81,6 +82,9 @@ object CastSessionStore {
 
     private val _gameVolume = MutableStateFlow(1.0f)
     val gameVolume: StateFlow<Float> = _gameVolume.asStateFlow()
+
+    private val _backgroundMode = MutableStateFlow(CasterBackgroundMode.NONE)
+    val backgroundMode: StateFlow<CasterBackgroundMode> = _backgroundMode.asStateFlow()
 
     fun setPending(session: PendingCastSession) {
         pendingSession = session
@@ -117,9 +121,14 @@ object CastSessionStore {
         _gameVolume.value = volume.coerceIn(0f, 1f)
     }
 
+    fun setBackgroundMode(mode: CasterBackgroundMode) {
+        _backgroundMode.value = mode
+    }
+
     fun resetBoothMedia() {
         _gameFeed.value = GameFeedState()
         _micMeter.value = MicMeterState()
+        _backgroundMode.value = CasterBackgroundMode.NONE
         _activeRoom.value = null
     }
 }

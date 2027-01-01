@@ -3,7 +3,7 @@
     <color name="bg_base">#0D1117</color>
     <color name="bg_card">#161B22</color>
     <color name="bg_surface_elevated">#1F2630</color>
-    <color name="bg_video">#05070A</color>
+    <color name="bg_video">#000000</color>
     <color name="border_subtle">#30363D</color>
     <color name="text_primary">#F0F6FC</color>
     <color name="text_secondary">#C9D1D9</color>

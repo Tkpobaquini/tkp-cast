@@ -77,6 +77,7 @@ class ScreenShareService : Service() {
     private var screencastTrack: LocalScreencastVideoTrack? = null
     private var cameraTrack: LocalVideoTrack? = null
     private var cameraPublication: LocalTrackPublication? = null
+    private var casterBackgroundProcessor: CasterBackgroundProcessor? = null
     private var micTrack: LocalAudioTrack? = null
     private var micPublication: LocalTrackPublication? = null
     private var audioRouter: CastAudioRouter? = null
@@ -178,6 +179,12 @@ class ScreenShareService : Service() {
                 START_NOT_STICKY
             }
 
+            ACTION_SET_BACKGROUND_MODE -> {
+                val bgMode = CasterBackgroundMode.fromId(intent.getStringExtra(EXTRA_BACKGROUND_MODE))
+                handleSetBackgroundMode(bgMode)
+                START_NOT_STICKY
+            }
+
             ACTION_SET_GAME_VOLUME -> {
                 val volume = intent.getFloatExtra(EXTRA_VOLUME, 1.0f).coerceIn(0f, 1f)
                 handleSetGameVolume(volume)
@@ -260,6 +267,7 @@ class ScreenShareService : Service() {
         isMicMuted = false
         isCameraEnabled = mode.usesCamera
         isFrontCamera = true
+        CastSessionStore.setBackgroundMode(CasterBackgroundMode.NONE)
         smoothedMicLevel = 0f
         lastMicEmitMs.set(0L)
         lastMicSinkMs.set(0L)
@@ -558,9 +566,14 @@ class ScreenShareService : Service() {
                     position = CameraPosition.FRONT,
                     captureParams = cameraCaptureParams,
                 )
+                val backgroundProcessor = CasterBackgroundProcessor().apply {
+                    setBackgroundMode(CastSessionStore.backgroundMode.value)
+                }
+                casterBackgroundProcessor = backgroundProcessor
                 val createdCamera = createdRoom.localParticipant.createVideoTrack(
                     name = cameraTrackName,
                     options = cameraOptions,
+                    videoProcessor = backgroundProcessor,
                 )
                 cameraTrack = createdCamera
                 createdCamera.startCapture()
@@ -606,6 +619,7 @@ class ScreenShareService : Service() {
                     isMicMuted = isMicMuted,
                     isCameraEnabled = isCameraEnabled,
                     isFrontCamera = isFrontCamera,
+                    backgroundMode = CastSessionStore.backgroundMode.value,
                     audioRoute = currentAudioRoute,
                 ),
             )
@@ -668,11 +682,13 @@ class ScreenShareService : Service() {
             cameraPublication = pub
 
             if (nextEnabled) {
+                casterBackgroundProcessor?.setBackgroundMode(CastSessionStore.backgroundMode.value)
                 cameraTrack?.startCapture()
                 pub?.muted = false
             } else {
                 pub?.muted = true
                 cameraTrack?.stopCapture()
+                casterBackgroundProcessor?.release()
             }
         } catch (_: Exception) {
         }
@@ -686,11 +702,19 @@ class ScreenShareService : Service() {
         val nextFront = !isFrontCamera
         val targetPosition = if (nextFront) CameraPosition.FRONT else CameraPosition.BACK
         try {
+            casterBackgroundProcessor?.resetMask()
             activeCamera.switchCamera(position = targetPosition)
             isFrontCamera = nextFront
             publishBoothLiveStateIfActive()
         } catch (_: Exception) {
         }
+    }
+
+    private fun handleSetBackgroundMode(bgMode: CasterBackgroundMode) {
+        if (!activeMode.usesCamera || stopping.get()) return
+        CastSessionStore.setBackgroundMode(bgMode)
+        casterBackgroundProcessor?.setBackgroundMode(bgMode)
+        publishBoothLiveStateIfActive()
     }
 
     private fun handleSetGameVolume(volume: Float) {
@@ -779,6 +803,7 @@ class ScreenShareService : Service() {
                     isMicMuted = isMicMuted,
                     isCameraEnabled = isCameraEnabled,
                     isFrontCamera = isFrontCamera,
+                    backgroundMode = CastSessionStore.backgroundMode.value,
                     audioRoute = currentAudioRoute,
                 ),
             )
@@ -804,6 +829,7 @@ class ScreenShareService : Service() {
         val activeRoom = room
         val activeScreenTrack = screencastTrack
         val activeCameraTrack = cameraTrack
+        val activeBackgroundProcessor = casterBackgroundProcessor
         val activeMicTrack = micTrack
         val activeRouter = audioRouter
 
@@ -811,6 +837,7 @@ class ScreenShareService : Service() {
         screencastTrack = null
         cameraTrack = null
         cameraPublication = null
+        casterBackgroundProcessor = null
         micTrack = null
         micPublication = null
         audioRouter = null
@@ -846,6 +873,13 @@ class ScreenShareService : Service() {
                         }
                         try {
                             activeCameraTrack.stop()
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    if (activeBackgroundProcessor != null) {
+                        try {
+                            activeBackgroundProcessor.release()
                         } catch (_: Exception) {
                         }
                     }
@@ -1100,12 +1134,14 @@ class ScreenShareService : Service() {
         const val ACTION_TOGGLE_MIC = "com.tkpverse.cast.action.TOGGLE_MIC"
         const val ACTION_TOGGLE_CAMERA = "com.tkpverse.cast.action.TOGGLE_CAMERA"
         const val ACTION_SWITCH_CAMERA = "com.tkpverse.cast.action.SWITCH_CAMERA"
+        const val ACTION_SET_BACKGROUND_MODE = "com.tkpverse.cast.action.SET_BACKGROUND_MODE"
         const val ACTION_SET_GAME_VOLUME = "com.tkpverse.cast.action.SET_GAME_VOLUME"
 
         const val EXTRA_MODE = "extra_mode"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_VOLUME = "extra_volume"
+        const val EXTRA_BACKGROUND_MODE = "extra_background_mode"
 
         private const val CHANNEL_ID = "tkp_cast_live"
         private const val NOTIFICATION_ID = 1001

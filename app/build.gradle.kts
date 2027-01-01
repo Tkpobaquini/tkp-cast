@@ -3,8 +3,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val ciVersionCode = project.findProperty("versionCode")?.toString()?.toIntOrNull() ?: 1
-val ciVersionName = project.findProperty("versionName")?.toString()?.takeIf { it.isNotBlank() } ?: "1.0.0"
+val ciVersionCode = (project.findProperty("appVersionCode") ?: project.findProperty("versionCode"))
+    ?.toString()
+    ?.toIntOrNull()
+    ?: 1
+val ciVersionName = (project.findProperty("appVersionName") ?: project.findProperty("versionName"))
+    ?.toString()
+    ?.trim()
+    ?.removePrefix("v")
+    ?.removePrefix("V")
+    ?.takeIf { it.isNotBlank() }
+    ?: "1.0.0"
 
 val keystoreFilePath = System.getenv("KEYSTORE_FILE")?.trim().orEmpty()
 val envStorePassword = System.getenv("STORE_PASSWORD")?.trim().orEmpty()
@@ -65,6 +74,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 
     packaging {
@@ -82,4 +92,5 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.livekit:livekit-android:2.32.0")
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }
