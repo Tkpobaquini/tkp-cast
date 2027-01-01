@@ -97,6 +97,15 @@ class ScreenShareService : Service() {
     private var currentAudioRoute: AudioRouteInfo = AudioRouteInfo()
 
     @Volatile
+    private var noiseSuppressionEnabled: Boolean = true
+
+    @Volatile
+    private var currentCameraFormat: CasterCameraFormat = CasterCameraFormat.LANDSCAPE_16_9
+
+    @Volatile
+    private var currentAudioOutputPreference: CastAudioOutputPreference = CastAudioOutputPreference.SPEAKER
+
+    @Volatile
     private var smoothedMicLevel: Float = 0f
 
     private val lastMicEmitMs = AtomicLong(0L)
@@ -185,6 +194,24 @@ class ScreenShareService : Service() {
                 START_NOT_STICKY
             }
 
+            ACTION_SET_CAMERA_FORMAT -> {
+                val format = CasterCameraFormat.fromId(intent.getStringExtra(EXTRA_CAMERA_FORMAT))
+                handleSetCameraFormat(format)
+                START_NOT_STICKY
+            }
+
+            ACTION_SET_NOISE_SUPPRESSION -> {
+                val enabled = intent.getBooleanExtra(EXTRA_NOISE_SUPPRESSION, true)
+                handleSetNoiseSuppression(enabled)
+                START_NOT_STICKY
+            }
+
+            ACTION_SET_AUDIO_OUTPUT -> {
+                val pref = CastAudioOutputPreference.fromId(intent.getStringExtra(EXTRA_AUDIO_OUTPUT))
+                handleSetAudioOutput(pref)
+                START_NOT_STICKY
+            }
+
             ACTION_SET_GAME_VOLUME -> {
                 val volume = intent.getFloatExtra(EXTRA_VOLUME, 1.0f).coerceIn(0f, 1f)
                 handleSetGameVolume(volume)
@@ -267,7 +294,13 @@ class ScreenShareService : Service() {
         isMicMuted = false
         isCameraEnabled = mode.usesCamera
         isFrontCamera = true
+        noiseSuppressionEnabled = true
+        currentCameraFormat = CasterCameraFormat.LANDSCAPE_16_9
+        currentAudioOutputPreference = CastAudioOutputPreference.SPEAKER
         CastSessionStore.setBackgroundMode(CasterBackgroundMode.NONE)
+        CastSessionStore.setCameraFormat(CasterCameraFormat.LANDSCAPE_16_9)
+        CastSessionStore.setNoiseSuppressionEnabled(true)
+        CastSessionStore.setAudioOutputPreference(CastAudioOutputPreference.SPEAKER)
         smoothedMicLevel = 0f
         lastMicEmitMs.set(0L)
         lastMicSinkMs.set(0L)
@@ -427,13 +460,15 @@ class ScreenShareService : Service() {
         try {
             val router = CastAudioRouter(applicationContext) { routeInfo ->
                 currentAudioRoute = routeInfo
+                currentAudioOutputPreference = routeInfo.effectivePreference
+                CastSessionStore.setAudioOutputPreference(routeInfo.effectivePreference)
                 publishBoothLiveStateIfActive()
             }
             audioRouter = router
 
             val audioCaptureDefaults = LocalAudioTrackOptions(
                 echoCancellation = true,
-                noiseSuppression = true,
+                noiseSuppression = noiseSuppressionEnabled,
                 autoGainControl = true,
             )
 
@@ -568,6 +603,7 @@ class ScreenShareService : Service() {
                 )
                 val backgroundProcessor = CasterBackgroundProcessor().apply {
                     setBackgroundMode(CastSessionStore.backgroundMode.value)
+                    setCameraFormat(currentCameraFormat)
                 }
                 casterBackgroundProcessor = backgroundProcessor
                 val createdCamera = createdRoom.localParticipant.createVideoTrack(
@@ -598,6 +634,7 @@ class ScreenShareService : Service() {
                     throw IllegalStateException("No se pudo publicar la pista de cámara.")
                 }
                 cameraPublication = createdRoom.localParticipant.getTrackPublication(Track.Source.CAMERA)
+                CastSessionStore.setLocalCameraTrack(createdCamera)
                 isCameraEnabled = true
                 isFrontCamera = true
             } else {
@@ -612,14 +649,17 @@ class ScreenShareService : Service() {
             CastSessionStore.setState(
                 CastUiState.Live(
                     roomTitle = session.roomTitle,
-                    width = if (mode.usesCamera) CASTER_VIDEO_WIDTH else 0,
-                    height = if (mode.usesCamera) CASTER_VIDEO_HEIGHT else 0,
+                    width = if (mode.usesCamera) currentCameraFormat.outputWidth else 0,
+                    height = if (mode.usesCamera) currentCameraFormat.outputHeight else 0,
                     fps = if (mode.usesCamera) CASTER_VIDEO_FPS else 0,
                     mode = mode,
                     isMicMuted = isMicMuted,
                     isCameraEnabled = isCameraEnabled,
                     isFrontCamera = isFrontCamera,
                     backgroundMode = CastSessionStore.backgroundMode.value,
+                    cameraFormat = currentCameraFormat,
+                    noiseSuppressionEnabled = noiseSuppressionEnabled,
+                    audioOutputPreference = currentAudioOutputPreference,
                     audioRoute = currentAudioRoute,
                 ),
             )
@@ -683,6 +723,7 @@ class ScreenShareService : Service() {
 
             if (nextEnabled) {
                 casterBackgroundProcessor?.setBackgroundMode(CastSessionStore.backgroundMode.value)
+                casterBackgroundProcessor?.setCameraFormat(currentCameraFormat)
                 cameraTrack?.startCapture()
                 pub?.muted = false
             } else {
@@ -714,6 +755,39 @@ class ScreenShareService : Service() {
         if (!activeMode.usesCamera || stopping.get()) return
         CastSessionStore.setBackgroundMode(bgMode)
         casterBackgroundProcessor?.setBackgroundMode(bgMode)
+        publishBoothLiveStateIfActive()
+    }
+
+    private fun handleSetCameraFormat(format: CasterCameraFormat) {
+        if (!activeMode.usesCamera || stopping.get()) return
+        currentCameraFormat = format
+        CastSessionStore.setCameraFormat(format)
+        casterBackgroundProcessor?.setCameraFormat(format)
+        publishBoothLiveStateIfActive()
+    }
+
+    private fun handleSetNoiseSuppression(enabled: Boolean) {
+        if (!activeMode.usesMicrophone || stopping.get()) return
+        noiseSuppressionEnabled = enabled
+        CastSessionStore.setNoiseSuppressionEnabled(enabled)
+        try {
+            micTrack?.applyOptions(
+                LocalAudioTrackOptions(
+                    echoCancellation = true,
+                    noiseSuppression = enabled,
+                    autoGainControl = true,
+                ),
+            )
+        } catch (_: Exception) {
+        }
+        publishBoothLiveStateIfActive()
+    }
+
+    private fun handleSetAudioOutput(preference: CastAudioOutputPreference) {
+        if (!activeMode.usesMicrophone || stopping.get()) return
+        currentAudioOutputPreference = preference
+        CastSessionStore.setAudioOutputPreference(preference)
+        audioRouter?.setOutputPreference(preference)
         publishBoothLiveStateIfActive()
     }
 
@@ -800,10 +874,15 @@ class ScreenShareService : Service() {
         if (current is CastUiState.Live && current.mode.isBoothMode) {
             CastSessionStore.setState(
                 current.copy(
+                    width = if (current.mode.usesCamera) currentCameraFormat.outputWidth else 0,
+                    height = if (current.mode.usesCamera) currentCameraFormat.outputHeight else 0,
                     isMicMuted = isMicMuted,
                     isCameraEnabled = isCameraEnabled,
                     isFrontCamera = isFrontCamera,
                     backgroundMode = CastSessionStore.backgroundMode.value,
+                    cameraFormat = currentCameraFormat,
+                    noiseSuppressionEnabled = noiseSuppressionEnabled,
+                    audioOutputPreference = currentAudioOutputPreference,
                     audioRoute = currentAudioRoute,
                 ),
             )
@@ -1135,6 +1214,9 @@ class ScreenShareService : Service() {
         const val ACTION_TOGGLE_CAMERA = "com.tkpverse.cast.action.TOGGLE_CAMERA"
         const val ACTION_SWITCH_CAMERA = "com.tkpverse.cast.action.SWITCH_CAMERA"
         const val ACTION_SET_BACKGROUND_MODE = "com.tkpverse.cast.action.SET_BACKGROUND_MODE"
+        const val ACTION_SET_CAMERA_FORMAT = "com.tkpverse.cast.action.SET_CAMERA_FORMAT"
+        const val ACTION_SET_NOISE_SUPPRESSION = "com.tkpverse.cast.action.SET_NOISE_SUPPRESSION"
+        const val ACTION_SET_AUDIO_OUTPUT = "com.tkpverse.cast.action.SET_AUDIO_OUTPUT"
         const val ACTION_SET_GAME_VOLUME = "com.tkpverse.cast.action.SET_GAME_VOLUME"
 
         const val EXTRA_MODE = "extra_mode"
@@ -1142,6 +1224,9 @@ class ScreenShareService : Service() {
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_VOLUME = "extra_volume"
         const val EXTRA_BACKGROUND_MODE = "extra_background_mode"
+        const val EXTRA_CAMERA_FORMAT = "extra_camera_format"
+        const val EXTRA_NOISE_SUPPRESSION = "extra_noise_suppression"
+        const val EXTRA_AUDIO_OUTPUT = "extra_audio_output"
 
         private const val CHANNEL_ID = "tkp_cast_live"
         private const val NOTIFICATION_ID = 1001

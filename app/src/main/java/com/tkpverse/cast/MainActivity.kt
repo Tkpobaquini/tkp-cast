@@ -6,25 +6,36 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Color
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.tkpverse.cast.databinding.ActivityMainBinding
+import com.tkpverse.cast.databinding.DialogBoothSettingsBinding
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.RemoteVideoTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import livekit.org.webrtc.RendererCommon
@@ -32,14 +43,33 @@ import livekit.org.webrtc.RendererCommon
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private lateinit var portraitBoothConstraints: ConstraintSet
+    private lateinit var landscapeBoothConstraints: ConstraintSet
+
     private var exchanging = false
     private var selectedMode: CastMode = CastMode.PLAYER
     private var pendingPermissionMode: CastMode? = null
+    private var lastSystemBarsInsets: Insets = Insets.NONE
+    private var isBoothPaddingApplied = false
 
     private var initializedForRoom: Room? = null
     private var currentRenderedTrack: RemoteVideoTrack? = null
     private var availableUpdate: UpdateInfo? = null
-    private var updatingBackgroundToggle = false
+
+    private var settingsDialog: BottomSheetDialog? = null
+    private var settingsObserverJob: Job? = null
+
+    private val backPressedCallback = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            if (isInActiveBooth()) {
+                showExitBoothConfirmDialog()
+            } else {
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -116,18 +146,15 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val horizontal = resources.getDimensionPixelSize(R.dimen.screen_padding_h)
-            val vertical = resources.getDimensionPixelSize(R.dimen.screen_padding_v)
-            view.setPadding(
-                systemBars.left + horizontal,
-                systemBars.top + vertical,
-                systemBars.right + horizontal,
-                systemBars.bottom + vertical,
-            )
+        initBoothConstraintSets()
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { _, insets ->
+            lastSystemBarsInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            applyRootPadding(isBoothPaddingApplied)
             insets
         }
+
+        onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         setupModeSelector()
         setupBoothControls()
@@ -142,10 +169,19 @@ class MainActivity : AppCompatActivity() {
             openUpdateDownload()
         }
 
+        applyBoothConstraints(isLandscapeOrientation())
         applySelectedModeUi(selectedMode)
         handleDeepLink(intent)
         observeSessionState()
         checkForAppUpdateOnce()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // Reorganiza únicamente las restricciones de boothSection sin recrear el renderer de video.
+        applyBoothConstraints(isLandscape)
+        renderState(CastSessionStore.uiState.value)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -155,13 +191,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        settingsDialog?.dismiss()
         detachGameVideoTrack()
         super.onStop()
     }
 
     override fun onDestroy() {
+        settingsDialog?.dismiss()
         releaseVideoRenderer()
         super.onDestroy()
+    }
+
+    private fun initBoothConstraintSets() {
+        portraitBoothConstraints = ConstraintSet().apply {
+            clone(this@MainActivity, R.layout.booth_constraints_portrait)
+            setVisibilityMode(R.id.btnToggleCamera, ConstraintSet.VISIBILITY_MODE_IGNORE)
+            setVisibilityMode(R.id.btnSwitchCamera, ConstraintSet.VISIBILITY_MODE_IGNORE)
+        }
+        landscapeBoothConstraints = ConstraintSet().apply {
+            clone(this@MainActivity, R.layout.booth_constraints_landscape)
+            setVisibilityMode(R.id.btnToggleCamera, ConstraintSet.VISIBILITY_MODE_IGNORE)
+            setVisibilityMode(R.id.btnSwitchCamera, ConstraintSet.VISIBILITY_MODE_IGNORE)
+        }
+    }
+
+    private fun applyBoothConstraints(isLandscape: Boolean) {
+        val targetSet = if (isLandscape) landscapeBoothConstraints else portraitBoothConstraints
+        targetSet.applyTo(binding.boothSection)
+        binding.btnBoothHeaderSettings.visibility = if (isLandscape) View.GONE else View.VISIBLE
+        applyBoothButtonLabels(CastSessionStore.uiState.value, isLandscape)
+    }
+
+    private fun applyRootPadding(isBooth: Boolean) {
+        isBoothPaddingApplied = isBooth
+        val horizontal = resources.getDimensionPixelSize(
+            if (isBooth) R.dimen.booth_padding_h else R.dimen.screen_padding_h,
+        )
+        val vertical = resources.getDimensionPixelSize(
+            if (isBooth) R.dimen.booth_padding_v else R.dimen.screen_padding_v,
+        )
+        binding.rootContainer.setPadding(
+            lastSystemBarsInsets.left + horizontal,
+            lastSystemBarsInsets.top + vertical,
+            lastSystemBarsInsets.right + horizontal,
+            lastSystemBarsInsets.bottom + vertical,
+        )
+    }
+
+    private fun isLandscapeOrientation(): Boolean {
+        return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    }
+
+    private fun isInActiveBooth(): Boolean {
+        return when (val state = CastSessionStore.uiState.value) {
+            is CastUiState.Connecting -> state.mode.isBoothMode
+            is CastUiState.Live -> state.mode.isBoothMode
+            else -> false
+        }
     }
 
     private fun setupModeSelector() {
@@ -187,36 +273,14 @@ class MainActivity : AppCompatActivity() {
         binding.btnSwitchCamera.setOnClickListener {
             sendServiceAction(ScreenShareService.ACTION_SWITCH_CAMERA)
         }
+        binding.btnBoothHeaderSettings.setOnClickListener {
+            openBoothSettingsSheet()
+        }
+        binding.btnBoothSettings.setOnClickListener {
+            openBoothSettingsSheet()
+        }
         binding.btnBoothDisconnect.setOnClickListener {
-            stopActiveSession()
-        }
-        binding.backgroundToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked || updatingBackgroundToggle) return@addOnButtonCheckedListener
-            val bgMode = when (checkedId) {
-                R.id.btnBgChroma -> CasterBackgroundMode.CHROMA_GREEN
-                R.id.btnBgBlur -> CasterBackgroundMode.BLUR
-                else -> CasterBackgroundMode.NONE
-            }
-            CastSessionStore.setBackgroundMode(bgMode)
-            val intent = Intent(this, ScreenShareService::class.java).apply {
-                action = ScreenShareService.ACTION_SET_BACKGROUND_MODE
-                putExtra(ScreenShareService.EXTRA_BACKGROUND_MODE, bgMode.id)
-            }
-            startService(intent)
-        }
-
-        binding.gameVolumeSlider.addOnChangeListener { _, value, fromUser ->
-            val percent = value.toInt().coerceIn(0, 100)
-            binding.gameVolumePercent.text = getString(R.string.booth_volume_percent_format, percent)
-            if (fromUser) {
-                val volumeFloat = percent / 100f
-                CastSessionStore.setGameVolume(volumeFloat)
-                val volumeIntent = Intent(this, ScreenShareService::class.java).apply {
-                    action = ScreenShareService.ACTION_SET_GAME_VOLUME
-                    putExtra(ScreenShareService.EXTRA_VOLUME, volumeFloat)
-                }
-                startService(volumeIntent)
-            }
+            showExitBoothConfirmDialog()
         }
     }
 
@@ -421,6 +485,21 @@ class MainActivity : AppCompatActivity() {
         sendServiceAction(ScreenShareService.ACTION_STOP)
     }
 
+    private fun showExitBoothConfirmDialog() {
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.dialog_exit_booth_title)
+            .setMessage(R.string.dialog_exit_booth_message)
+            .setNegativeButton(R.string.btn_cancel, null)
+            .setPositiveButton(R.string.btn_disconnect) { _, _ ->
+                settingsDialog?.dismiss()
+                stopActiveSession()
+            }
+            .show()
+
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+            ?.setTextColor(ContextCompat.getColor(this, R.color.accent_disconnect))
+    }
+
     private fun observeSessionState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -444,34 +523,31 @@ class MainActivity : AppCompatActivity() {
                         renderMicMeter(meter)
                     }
                 }
-                launch {
-                    CastSessionStore.gameVolume.collect { volume ->
-                        val percent = (volume * 100f).toInt().coerceIn(0, 100)
-                        if (binding.gameVolumeSlider.value.toInt() != percent) {
-                            binding.gameVolumeSlider.value = percent.toFloat()
-                        }
-                        binding.gameVolumePercent.text = getString(
-                            R.string.booth_volume_percent_format,
-                            percent,
-                        )
-                    }
-                }
-                launch {
-                    CastSessionStore.backgroundMode.collect { bgMode ->
-                        syncBackgroundToggle(bgMode)
-                    }
-                }
             }
         }
     }
 
     private fun renderState(state: CastUiState) {
+        val isBoothState = when (state) {
+            is CastUiState.Connecting -> state.mode.isBoothMode
+            is CastUiState.Live -> state.mode.isBoothMode
+            is CastUiState.Stopping -> state.mode.isBoothMode
+            is CastUiState.Idle -> false
+        }
         val keepScreenOn = when (state) {
             is CastUiState.Connecting -> state.mode.isBoothMode
             is CastUiState.Live -> state.mode.isBoothMode
             else -> false
         }
         updateKeepScreenOn(keepScreenOn)
+
+        if (isBoothPaddingApplied != isBoothState) {
+            applyRootPadding(isBoothState)
+        }
+
+        if (!isBoothState && settingsDialog?.isShowing == true) {
+            settingsDialog?.dismiss()
+        }
 
         when (state) {
             is CastUiState.Idle -> {
@@ -527,13 +603,17 @@ class MainActivity : AppCompatActivity() {
                 if (state.mode.isBoothMode) {
                     binding.standardScroll.visibility = View.GONE
                     binding.boothSection.visibility = View.VISIBLE
-                    binding.boothBadge.text = getString(R.string.badge_stopping)
+                    binding.boothBadge.text = getString(R.string.booth_stopping_pill)
                     binding.boothBadge.setTextColor(ContextCompat.getColor(this, R.color.text_muted))
+                    binding.boothLiveDot.backgroundTintList =
+                        ColorStateList.valueOf(ContextCompat.getColor(this, R.color.text_muted))
                     binding.btnToggleMic.isEnabled = false
                     binding.btnToggleCamera.isEnabled = false
                     binding.btnSwitchCamera.isEnabled = false
-                    setBackgroundToggleEnabled(false)
+                    binding.btnBoothSettings.isEnabled = false
+                    binding.btnBoothHeaderSettings.isEnabled = false
                     binding.btnBoothDisconnect.isEnabled = false
+                    applyBoothButtonLabels(state, isLandscapeOrientation())
                 } else {
                     binding.standardScroll.visibility = View.VISIBLE
                     binding.boothSection.visibility = View.GONE
@@ -548,11 +628,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderBoothConnecting(state: CastUiState.Connecting) {
+        val isLandscape = isLandscapeOrientation()
         binding.standardScroll.visibility = View.GONE
         binding.boothSection.visibility = View.VISIBLE
-        binding.boothBadge.text = getString(R.string.badge_connecting)
-        binding.boothBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
-        binding.boothRoomTitle.text = state.roomTitle
+        binding.btnBoothHeaderSettings.visibility = if (isLandscape) View.GONE else View.VISIBLE
+
+        val cyanColor = ContextCompat.getColor(this, R.color.accent_cyan)
+        binding.boothBadge.text = getString(R.string.booth_connecting_pill_format, state.roomTitle)
+        binding.boothBadge.setTextColor(cyanColor)
+        binding.boothLiveDot.backgroundTintList = ColorStateList.valueOf(cyanColor)
+
         binding.gameVideoPlaceholderTitle.text = if (state.mode == CastMode.CASTER) {
             getString(R.string.status_starting_booth_caster)
         } else {
@@ -562,111 +647,140 @@ class MainActivity : AppCompatActivity() {
         val showCameraControls = state.mode.usesCamera
         binding.btnToggleCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
         binding.btnSwitchCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
-        binding.boothCameraState.visibility = if (showCameraControls) View.VISIBLE else View.GONE
-        binding.backgroundModeRow.visibility = if (showCameraControls) View.VISIBLE else View.GONE
 
         binding.btnToggleMic.isEnabled = false
         binding.btnToggleCamera.isEnabled = false
         binding.btnSwitchCamera.isEnabled = false
-        setBackgroundToggleEnabled(false)
+        binding.btnBoothSettings.isEnabled = false
+        binding.btnBoothHeaderSettings.isEnabled = false
         binding.btnBoothDisconnect.isEnabled = true
+
+        applyBoothButtonLabels(state, isLandscape)
     }
 
     private fun renderBoothLive(state: CastUiState.Live) {
+        val isLandscape = isLandscapeOrientation()
         binding.standardScroll.visibility = View.GONE
         binding.boothSection.visibility = View.VISIBLE
-        binding.boothBadge.text = getString(R.string.badge_live)
-        binding.boothBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
-        binding.boothRoomTitle.text = state.roomTitle
+        binding.btnBoothHeaderSettings.visibility = if (isLandscape) View.GONE else View.VISIBLE
+
+        val greenColor = ContextCompat.getColor(this, R.color.accent_green)
+        binding.boothBadge.text = getString(R.string.booth_live_pill_format, state.roomTitle)
+        binding.boothBadge.setTextColor(greenColor)
+        binding.boothLiveDot.backgroundTintList = ColorStateList.valueOf(greenColor)
         binding.gameVideoPlaceholderTitle.text = getString(R.string.booth_waiting_video)
 
         val routeText = state.audioRoute.outputLabel.ifEmpty {
-            getString(R.string.audio_route_speaker)
+            if (state.audioOutputPreference == CastAudioOutputPreference.SPEAKER) {
+                getString(R.string.audio_route_speaker)
+            } else {
+                getString(R.string.audio_output_headphones)
+            }
         }
         binding.boothAudioRoute.text = routeText
+        binding.boothAudioIcon.setImageResource(
+            if (state.audioOutputPreference == CastAudioOutputPreference.SPEAKER) {
+                R.drawable.ic_speaker
+            } else {
+                R.drawable.ic_headset
+            },
+        )
 
         // Estado del botón Micrófono ON/OFF
         binding.btnToggleMic.isEnabled = true
         if (state.isMicMuted) {
             val redColor = ContextCompat.getColor(this, R.color.accent_red)
             val whiteColor = ContextCompat.getColor(this, R.color.white)
-            binding.btnToggleMic.text = getString(R.string.btn_mic_off)
             binding.btnToggleMic.setIconResource(R.drawable.ic_mic_off)
             binding.btnToggleMic.backgroundTintList = ColorStateList.valueOf(redColor)
             binding.btnToggleMic.setTextColor(whiteColor)
             binding.btnToggleMic.iconTint = ColorStateList.valueOf(whiteColor)
+            binding.btnToggleMic.contentDescription = getString(R.string.btn_mic_off)
         } else {
-            val greenColor = ContextCompat.getColor(this, R.color.accent_green)
             val darkColor = ContextCompat.getColor(this, R.color.bg_base)
-            binding.btnToggleMic.text = getString(R.string.btn_mic_on)
             binding.btnToggleMic.setIconResource(R.drawable.ic_mic_on)
             binding.btnToggleMic.backgroundTintList = ColorStateList.valueOf(greenColor)
             binding.btnToggleMic.setTextColor(darkColor)
             binding.btnToggleMic.iconTint = ColorStateList.valueOf(darkColor)
+            binding.btnToggleMic.contentDescription = getString(R.string.btn_mic_on)
         }
 
         // Controles de cámara únicamente en Modo Caster
         val showCameraControls = state.mode.usesCamera
         binding.btnToggleCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
         binding.btnSwitchCamera.visibility = if (showCameraControls) View.VISIBLE else View.GONE
-        binding.boothCameraState.visibility = if (showCameraControls) View.VISIBLE else View.GONE
-        binding.backgroundModeRow.visibility = if (showCameraControls) View.VISIBLE else View.GONE
 
         if (showCameraControls) {
             binding.btnToggleCamera.isEnabled = true
             binding.btnSwitchCamera.isEnabled = state.isCameraEnabled
             binding.btnSwitchCamera.alpha = if (state.isCameraEnabled) 1f else 0.45f
-            setBackgroundToggleEnabled(true)
-            syncBackgroundToggle(state.backgroundMode)
 
             if (state.isCameraEnabled) {
                 val cyanColor = ContextCompat.getColor(this, R.color.accent_cyan)
                 val darkColor = ContextCompat.getColor(this, R.color.bg_base)
-                binding.btnToggleCamera.text = getString(R.string.btn_cam_on)
                 binding.btnToggleCamera.setIconResource(R.drawable.ic_cam_on)
                 binding.btnToggleCamera.backgroundTintList = ColorStateList.valueOf(cyanColor)
                 binding.btnToggleCamera.setTextColor(darkColor)
                 binding.btnToggleCamera.iconTint = ColorStateList.valueOf(darkColor)
-                binding.boothCameraState.text = if (state.isFrontCamera) {
-                    getString(R.string.booth_cam_front_on)
-                } else {
-                    getString(R.string.booth_cam_back_on)
-                }
+                binding.btnToggleCamera.contentDescription = getString(R.string.btn_cam_on)
             } else {
                 val mutedBg = ContextCompat.getColor(this, R.color.bg_surface_elevated)
                 val textColor = ContextCompat.getColor(this, R.color.text_secondary)
-                binding.btnToggleCamera.text = getString(R.string.btn_cam_off)
                 binding.btnToggleCamera.setIconResource(R.drawable.ic_cam_off)
                 binding.btnToggleCamera.backgroundTintList = ColorStateList.valueOf(mutedBg)
                 binding.btnToggleCamera.setTextColor(textColor)
                 binding.btnToggleCamera.iconTint = ColorStateList.valueOf(textColor)
-                binding.boothCameraState.text = getString(R.string.booth_cam_off)
+                binding.btnToggleCamera.contentDescription = getString(R.string.btn_cam_off)
             }
         }
 
+        binding.btnBoothSettings.isEnabled = true
+        binding.btnBoothHeaderSettings.isEnabled = true
         binding.btnBoothDisconnect.isEnabled = true
+
+        applyBoothButtonLabels(state, isLandscape)
         renderMicMeter(CastSessionStore.micMeter.value)
     }
 
-    private fun syncBackgroundToggle(bgMode: CasterBackgroundMode) {
-        val targetId = when (bgMode) {
-            CasterBackgroundMode.CHROMA_GREEN -> R.id.btnBgChroma
-            CasterBackgroundMode.BLUR -> R.id.btnBgBlur
-            CasterBackgroundMode.NONE -> R.id.btnBgNone
+    private fun applyBoothButtonLabels(
+        state: CastUiState,
+        isLandscape: Boolean,
+    ) {
+        val liveState = state as? CastUiState.Live
+        if (!isLandscape) {
+            // Vertical: barra única compacta solo con íconos centrados para cero truncamiento.
+            binding.btnToggleMic.text = ""
+            binding.btnToggleMic.iconPadding = 0
+            binding.btnToggleCamera.text = ""
+            binding.btnToggleCamera.iconPadding = 0
+            binding.btnSwitchCamera.text = ""
+            binding.btnSwitchCamera.iconPadding = 0
+            binding.btnBoothSettings.text = ""
+            binding.btnBoothSettings.iconPadding = 0
+            binding.btnBoothDisconnect.text = ""
+            binding.btnBoothDisconnect.iconPadding = 0
+        } else {
+            // Horizontal: panel derecho 30% con etiquetas claras apiladas.
+            val iconGap = (6 * resources.displayMetrics.density).toInt()
+            binding.btnToggleMic.text = if (liveState?.isMicMuted == true) {
+                getString(R.string.btn_mic_off)
+            } else {
+                getString(R.string.btn_mic_on)
+            }
+            binding.btnToggleMic.iconPadding = iconGap
+            binding.btnToggleCamera.text = if (liveState?.isCameraEnabled == false) {
+                getString(R.string.btn_cam_off)
+            } else {
+                getString(R.string.btn_cam_on)
+            }
+            binding.btnToggleCamera.iconPadding = iconGap
+            binding.btnSwitchCamera.text = getString(R.string.btn_flip_camera)
+            binding.btnSwitchCamera.iconPadding = iconGap
+            binding.btnBoothSettings.text = getString(R.string.btn_settings)
+            binding.btnBoothSettings.iconPadding = iconGap
+            binding.btnBoothDisconnect.text = getString(R.string.btn_disconnect)
+            binding.btnBoothDisconnect.iconPadding = iconGap
         }
-        if (binding.backgroundToggleGroup.checkedButtonId == targetId) return
-        updatingBackgroundToggle = true
-        try {
-            binding.backgroundToggleGroup.check(targetId)
-        } finally {
-            updatingBackgroundToggle = false
-        }
-    }
-
-    private fun setBackgroundToggleEnabled(enabled: Boolean) {
-        binding.btnBgNone.isEnabled = enabled
-        binding.btnBgChroma.isEnabled = enabled
-        binding.btnBgBlur.isEnabled = enabled
     }
 
     private fun renderMicMeter(meter: MicMeterState) {
@@ -676,33 +790,367 @@ class MainActivity : AppCompatActivity() {
         val progress = if (isMuted) 0 else (meter.level * 100f).toInt().coerceIn(0, 100)
         binding.micLevelBar.setProgressCompat(progress, false)
 
-        val dotColor: Int
-        val indicatorColor: Int
-        val labelText: String
+        val indicatorColor = when {
+            isMuted -> ContextCompat.getColor(this, R.color.text_muted)
+            meter.isSpeaking -> ContextCompat.getColor(this, R.color.white)
+            else -> ContextCompat.getColor(this, R.color.bg_base)
+        }
+        binding.micLevelBar.setIndicatorColor(indicatorColor)
+    }
 
-        when {
-            isMuted -> {
-                dotColor = ContextCompat.getColor(this, R.color.accent_red)
-                indicatorColor = ContextCompat.getColor(this, R.color.text_muted)
-                labelText = getString(R.string.booth_mic_muted)
-            }
+    private fun openBoothSettingsSheet() {
+        val liveState = CastSessionStore.uiState.value as? CastUiState.Live ?: return
+        if (!liveState.mode.isBoothMode) return
+        if (settingsDialog?.isShowing == true) return
 
-            meter.isSpeaking -> {
-                dotColor = ContextCompat.getColor(this, R.color.accent_green)
-                indicatorColor = ContextCompat.getColor(this, R.color.accent_green)
-                labelText = getString(R.string.booth_mic_speaking)
-            }
-
-            else -> {
-                dotColor = ContextCompat.getColor(this, R.color.text_muted)
-                indicatorColor = ContextCompat.getColor(this, R.color.accent_cyan)
-                labelText = getString(R.string.booth_mic_active)
+        val dialog = BottomSheetDialog(this)
+        val sheetBinding = DialogBoothSettingsBinding.inflate(layoutInflater)
+        dialog.setContentView(sheetBinding.root)
+        dialog.setOnShowListener {
+            val bottomSheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+            if (bottomSheet != null) {
+                bottomSheet.setBackgroundColor(Color.TRANSPARENT)
+                BottomSheetBehavior.from(bottomSheet).apply {
+                    skipCollapsed = true
+                    state = BottomSheetBehavior.STATE_EXPANDED
+                }
             }
         }
 
-        binding.speakingDot.backgroundTintList = ColorStateList.valueOf(dotColor)
-        binding.micLevelBar.setIndicatorColor(indicatorColor)
-        binding.micMeterLabel.text = labelText
+        val showCasterOptions = liveState.mode.usesCamera
+        sheetBinding.sheetCasterSection.visibility = if (showCasterOptions) View.VISIBLE else View.GONE
+
+        var updatingFormat = false
+        var updatingBg = false
+        var updatingNs = false
+        var updatingOutput = false
+
+        var previewInitialized = false
+        var previewTrack: LocalVideoTrack? = null
+
+        fun updatePreviewAspect(format: CasterCameraFormat) {
+            val params = sheetBinding.previewContainer.layoutParams
+            if (format == CasterCameraFormat.PORTRAIT_9_16) {
+                params.width = resources.getDimensionPixelSize(R.dimen.preview_9_16_w)
+                params.height = resources.getDimensionPixelSize(R.dimen.preview_9_16_h)
+            } else {
+                params.width = resources.getDimensionPixelSize(R.dimen.preview_16_9_w)
+                params.height = resources.getDimensionPixelSize(R.dimen.preview_16_9_h)
+            }
+            sheetBinding.previewContainer.layoutParams = params
+        }
+
+        fun syncLocalPreview(
+            room: Room?,
+            track: LocalVideoTrack?,
+            cameraEnabled: Boolean,
+            isFrontCamera: Boolean,
+            format: CasterCameraFormat,
+        ) {
+            if (!showCasterOptions) return
+            updatePreviewAspect(format)
+
+            if (room == null || track == null || !cameraEnabled) {
+                previewTrack?.let { prev ->
+                    try {
+                        prev.removeRenderer(sheetBinding.localPreviewRenderer)
+                    } catch (_: Exception) {
+                    }
+                    previewTrack = null
+                }
+                sheetBinding.previewOffLabel.visibility = View.VISIBLE
+                return
+            }
+
+            if (!previewInitialized) {
+                try {
+                    sheetBinding.previewContainer.clipToOutline = true
+                    room.initVideoRenderer(sheetBinding.localPreviewRenderer)
+                    sheetBinding.localPreviewRenderer.setScalingType(
+                        RendererCommon.ScalingType.SCALE_ASPECT_FILL,
+                    )
+                    sheetBinding.localPreviewRenderer.setEnableHardwareScaler(false)
+                    previewInitialized = true
+                } catch (_: Exception) {
+                    sheetBinding.previewOffLabel.visibility = View.VISIBLE
+                    return
+                }
+            }
+
+            // Espejo visual únicamente en el preview local con cámara frontal.
+            sheetBinding.localPreviewRenderer.setMirror(isFrontCamera)
+
+            if (previewTrack !== track) {
+                previewTrack?.let { prev ->
+                    try {
+                        prev.removeRenderer(sheetBinding.localPreviewRenderer)
+                    } catch (_: Exception) {
+                    }
+                }
+                try {
+                    track.addRenderer(sheetBinding.localPreviewRenderer)
+                    previewTrack = track
+                } catch (_: Exception) {
+                    previewTrack = null
+                    sheetBinding.previewOffLabel.visibility = View.VISIBLE
+                    return
+                }
+            }
+
+            sheetBinding.previewOffLabel.visibility = View.GONE
+        }
+
+        sheetBinding.btnCloseSettings.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        if (showCasterOptions) {
+            sheetBinding.previewContainer.clipToOutline = true
+            updatePreviewAspect(liveState.cameraFormat)
+
+            sheetBinding.sheetFormatToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+                if (!isChecked || updatingFormat) return@addOnButtonCheckedListener
+                val format = if (checkedId == R.id.btnFormat9_16) {
+                    CasterCameraFormat.PORTRAIT_9_16
+                } else {
+                    CasterCameraFormat.LANDSCAPE_16_9
+                }
+                updatePreviewAspect(format)
+                CastSessionStore.setCameraFormat(format)
+                val intent = Intent(this, ScreenShareService::class.java).apply {
+                    action = ScreenShareService.ACTION_SET_CAMERA_FORMAT
+                    putExtra(ScreenShareService.EXTRA_CAMERA_FORMAT, format.id)
+                }
+                startService(intent)
+            }
+
+            sheetBinding.sheetBackgroundToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+                if (!isChecked || updatingBg) return@addOnButtonCheckedListener
+                val bgMode = when (checkedId) {
+                    R.id.btnSheetBgChroma -> CasterBackgroundMode.CHROMA_GREEN
+                    R.id.btnSheetBgBlur -> CasterBackgroundMode.BLUR
+                    else -> CasterBackgroundMode.NONE
+                }
+                CastSessionStore.setBackgroundMode(bgMode)
+                val intent = Intent(this, ScreenShareService::class.java).apply {
+                    action = ScreenShareService.ACTION_SET_BACKGROUND_MODE
+                    putExtra(ScreenShareService.EXTRA_BACKGROUND_MODE, bgMode.id)
+                }
+                startService(intent)
+            }
+        }
+
+        val initialVolumePercent = (CastSessionStore.gameVolume.value * 100f).toInt().coerceIn(0, 100)
+        sheetBinding.sheetVolumeSlider.value = initialVolumePercent.toFloat()
+        sheetBinding.sheetVolumePercent.text = getString(
+            R.string.booth_volume_percent_format,
+            initialVolumePercent,
+        )
+        sheetBinding.sheetVolumeSlider.addOnChangeListener { _, value, fromUser ->
+            val percent = value.toInt().coerceIn(0, 100)
+            sheetBinding.sheetVolumePercent.text = getString(
+                R.string.booth_volume_percent_format,
+                percent,
+            )
+            if (fromUser) {
+                val volumeFloat = percent / 100f
+                CastSessionStore.setGameVolume(volumeFloat)
+                val volumeIntent = Intent(this, ScreenShareService::class.java).apply {
+                    action = ScreenShareService.ACTION_SET_GAME_VOLUME
+                    putExtra(ScreenShareService.EXTRA_VOLUME, volumeFloat)
+                }
+                startService(volumeIntent)
+            }
+        }
+
+        sheetBinding.sheetNoiseSuppressionSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingNs) return@setOnCheckedChangeListener
+            CastSessionStore.setNoiseSuppressionEnabled(isChecked)
+            val nsIntent = Intent(this, ScreenShareService::class.java).apply {
+                action = ScreenShareService.ACTION_SET_NOISE_SUPPRESSION
+                putExtra(ScreenShareService.EXTRA_NOISE_SUPPRESSION, isChecked)
+            }
+            startService(nsIntent)
+        }
+
+        sheetBinding.sheetAudioOutputToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked || updatingOutput) return@addOnButtonCheckedListener
+            val pref = if (checkedId == R.id.btnOutputHeadphones) {
+                CastAudioOutputPreference.HEADPHONES
+            } else {
+                CastAudioOutputPreference.SPEAKER
+            }
+            CastSessionStore.setAudioOutputPreference(pref)
+            val outIntent = Intent(this, ScreenShareService::class.java).apply {
+                action = ScreenShareService.ACTION_SET_AUDIO_OUTPUT
+                putExtra(ScreenShareService.EXTRA_AUDIO_OUTPUT, pref.id)
+            }
+            startService(outIntent)
+        }
+
+        // Estado inicial de controles del BottomSheet
+        updatingFormat = true
+        sheetBinding.sheetFormatToggleGroup.check(
+            if (liveState.cameraFormat == CasterCameraFormat.PORTRAIT_9_16) {
+                R.id.btnFormat9_16
+            } else {
+                R.id.btnFormat16_9
+            },
+        )
+        updatingFormat = false
+
+        updatingBg = true
+        sheetBinding.sheetBackgroundToggleGroup.check(
+            when (liveState.backgroundMode) {
+                CasterBackgroundMode.CHROMA_GREEN -> R.id.btnSheetBgChroma
+                CasterBackgroundMode.BLUR -> R.id.btnSheetBgBlur
+                CasterBackgroundMode.NONE -> R.id.btnSheetBgNone
+            },
+        )
+        updatingBg = false
+
+        updatingNs = true
+        sheetBinding.sheetNoiseSuppressionSwitch.isChecked = liveState.noiseSuppressionEnabled
+        updatingNs = false
+
+        updatingOutput = true
+        sheetBinding.sheetAudioOutputToggleGroup.check(
+            if (liveState.audioOutputPreference == CastAudioOutputPreference.HEADPHONES) {
+                R.id.btnOutputHeadphones
+            } else {
+                R.id.btnOutputSpeaker
+            },
+        )
+        updatingOutput = false
+
+        syncLocalPreview(
+            room = CastSessionStore.activeRoom.value,
+            track = CastSessionStore.localCameraTrack.value,
+            cameraEnabled = liveState.isCameraEnabled,
+            isFrontCamera = liveState.isFrontCamera,
+            format = liveState.cameraFormat,
+        )
+
+        settingsObserverJob = lifecycleScope.launch {
+            launch {
+                CastSessionStore.uiState.collect { ui ->
+                    val current = ui as? CastUiState.Live
+                    if (current == null || !current.mode.isBoothMode) {
+                        dialog.dismiss()
+                        return@collect
+                    }
+                    syncLocalPreview(
+                        room = CastSessionStore.activeRoom.value,
+                        track = CastSessionStore.localCameraTrack.value,
+                        cameraEnabled = current.isCameraEnabled,
+                        isFrontCamera = current.isFrontCamera,
+                        format = current.cameraFormat,
+                    )
+                }
+            }
+            launch {
+                CastSessionStore.localCameraTrack.collect { track ->
+                    val current = CastSessionStore.uiState.value as? CastUiState.Live ?: return@collect
+                    syncLocalPreview(
+                        room = CastSessionStore.activeRoom.value,
+                        track = track,
+                        cameraEnabled = current.isCameraEnabled,
+                        isFrontCamera = current.isFrontCamera,
+                        format = current.cameraFormat,
+                    )
+                }
+            }
+            launch {
+                CastSessionStore.cameraFormat.collect { format ->
+                    val targetId = if (format == CasterCameraFormat.PORTRAIT_9_16) {
+                        R.id.btnFormat9_16
+                    } else {
+                        R.id.btnFormat16_9
+                    }
+                    if (sheetBinding.sheetFormatToggleGroup.checkedButtonId != targetId) {
+                        updatingFormat = true
+                        sheetBinding.sheetFormatToggleGroup.check(targetId)
+                        updatingFormat = false
+                    }
+                    updatePreviewAspect(format)
+                }
+            }
+            launch {
+                CastSessionStore.backgroundMode.collect { bg ->
+                    val targetId = when (bg) {
+                        CasterBackgroundMode.CHROMA_GREEN -> R.id.btnSheetBgChroma
+                        CasterBackgroundMode.BLUR -> R.id.btnSheetBgBlur
+                        CasterBackgroundMode.NONE -> R.id.btnSheetBgNone
+                    }
+                    if (sheetBinding.sheetBackgroundToggleGroup.checkedButtonId != targetId) {
+                        updatingBg = true
+                        sheetBinding.sheetBackgroundToggleGroup.check(targetId)
+                        updatingBg = false
+                    }
+                }
+            }
+            launch {
+                CastSessionStore.noiseSuppressionEnabled.collect { enabled ->
+                    if (sheetBinding.sheetNoiseSuppressionSwitch.isChecked != enabled) {
+                        updatingNs = true
+                        sheetBinding.sheetNoiseSuppressionSwitch.isChecked = enabled
+                        updatingNs = false
+                    }
+                }
+            }
+            launch {
+                CastSessionStore.audioOutputPreference.collect { pref ->
+                    val targetId = if (pref == CastAudioOutputPreference.HEADPHONES) {
+                        R.id.btnOutputHeadphones
+                    } else {
+                        R.id.btnOutputSpeaker
+                    }
+                    if (sheetBinding.sheetAudioOutputToggleGroup.checkedButtonId != targetId) {
+                        updatingOutput = true
+                        sheetBinding.sheetAudioOutputToggleGroup.check(targetId)
+                        updatingOutput = false
+                    }
+                }
+            }
+            launch {
+                CastSessionStore.gameVolume.collect { volume ->
+                    val percent = (volume * 100f).toInt().coerceIn(0, 100)
+                    if (sheetBinding.sheetVolumeSlider.value.toInt() != percent) {
+                        sheetBinding.sheetVolumeSlider.value = percent.toFloat()
+                    }
+                    sheetBinding.sheetVolumePercent.text = getString(
+                        R.string.booth_volume_percent_format,
+                        percent,
+                    )
+                }
+            }
+        }
+
+        dialog.setOnDismissListener {
+            settingsObserverJob?.cancel()
+            settingsObserverJob = null
+
+            previewTrack?.let { prev ->
+                try {
+                    prev.removeRenderer(sheetBinding.localPreviewRenderer)
+                } catch (_: Exception) {
+                }
+                previewTrack = null
+            }
+
+            if (previewInitialized) {
+                previewInitialized = false
+                try {
+                    sheetBinding.localPreviewRenderer.release()
+                } catch (_: Exception) {
+                }
+            }
+
+            settingsDialog = null
+        }
+
+        settingsDialog = dialog
+        dialog.show()
     }
 
     private fun syncRendererWithRoom(room: Room?) {

@@ -26,16 +26,27 @@ enum class CasterBackgroundMode(val id: String) {
     }
 }
 
+enum class CasterCameraFormat(
+    val id: String,
+    val outputWidth: Int,
+    val outputHeight: Int,
+) {
+    LANDSCAPE_16_9("16:9", 1280, 720),
+    PORTRAIT_9_16("9:16", 720, 1280);
+
+    companion object {
+        fun fromId(raw: String?): CasterCameraFormat {
+            return entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) }
+                ?: LANDSCAPE_16_9
+        }
+    }
+}
+
 /**
- * Procesador de video en tiempo real para el Modo Caster usando Google ML Kit Selfie Segmentation.
- *
- * - [CasterBackgroundMode.NONE]: bypass directo (0 copias, 0 procesamiento).
- * - [CasterBackgroundMode.CHROMA_GREEN]: fondo `#00FF00` (BT.601 Y=145, U=54, V=34) con bordes suaves.
- * - [CasterBackgroundMode.BLUR]: desenfoque rápido en espacio YUV (box blur separable en 1/4 de resolución).
- *
- * La inferencia se ejecuta de forma asíncrona sobre una copia reducida NV21: nunca bloquea el hilo
- * de captura WebRTC; si ya hay una inferencia en curso se omite para el frame actual y se reutiliza
- * la última máscara válida mientras coincida con la rotación del frame.
+ * Procesador de video en tiempo real para el Modo Caster:
+ * - Recorte de fondo con Google ML Kit Selfie Segmentation ([NONE], [CHROMA_GREEN], [BLUR]).
+ * - Formato manual fijo de salida ([LANDSCAPE_16_9] = 1280×720, [PORTRAIT_9_16] = 720×1280)
+ *   independiente de la rotación física del teléfono, aplicado en caliente sin reconectar.
  */
 class CasterBackgroundProcessor : VideoProcessor {
 
@@ -44,6 +55,9 @@ class CasterBackgroundProcessor : VideoProcessor {
 
     @Volatile
     private var mode: CasterBackgroundMode = CasterBackgroundMode.NONE
+
+    @Volatile
+    private var cameraFormat: CasterCameraFormat = CasterCameraFormat.LANDSCAPE_16_9
 
     @Volatile
     private var latestMask: MaskSnapshot? = null
@@ -66,6 +80,19 @@ class CasterBackgroundProcessor : VideoProcessor {
     private var outY = ByteArray(0)
     private var outU = ByteArray(0)
     private var outV = ByteArray(0)
+
+    // Buffers reutilizables para rotación + recorte centrado + escalado hacia formato objetivo.
+    private var finalW = 0
+    private var finalH = 0
+    private var finalCW = 0
+    private var finalCH = 0
+    private var finalY = ByteArray(0)
+    private var finalU = ByteArray(0)
+    private var finalV = ByteArray(0)
+    private var uxMapY = IntArray(0)
+    private var uyMapY = IntArray(0)
+    private var uxMapC = IntArray(0)
+    private var uyMapC = IntArray(0)
 
     // Buffers para inferencia reducida NV21.
     private var inferW = 0
@@ -121,6 +148,12 @@ class CasterBackgroundProcessor : VideoProcessor {
 
     fun getBackgroundMode(): CasterBackgroundMode = mode
 
+    fun setCameraFormat(newFormat: CasterCameraFormat) {
+        cameraFormat = newFormat
+    }
+
+    fun getCameraFormat(): CasterCameraFormat = cameraFormat
+
     /**
      * Invalida la máscara cacheada (p. ej. al alternar entre cámara frontal y trasera)
      * manteniendo activo el modo de fondo seleccionado.
@@ -144,9 +177,20 @@ class CasterBackgroundProcessor : VideoProcessor {
     override fun onFrameCaptured(frame: VideoFrame) {
         val activeSink = sink ?: return
         val activeMode = mode
+        val activeFormat = cameraFormat
+        val rotation = normalizeRotation(frame.rotation)
 
-        // Bypass directo sin copia ni inferencia cuando el fondo está en modo Normal.
-        if (activeMode == CasterBackgroundMode.NONE) {
+        val rawW = frame.buffer.width
+        val rawH = frame.buffer.height
+        val isQuarterTurn = rotation == 90 || rotation == 270
+        val uprightW = if (isQuarterTurn) rawH else rawW
+        val uprightH = if (isQuarterTurn) rawW else rawH
+        val targetW = activeFormat.outputWidth
+        val targetH = activeFormat.outputHeight
+        val needsFormatTransform = uprightW != targetW || uprightH != targetH
+
+        // Bypass directo sin copia ni inferencia cuando el fondo es Normal y el formato ya coincide.
+        if (activeMode == CasterBackgroundMode.NONE && !needsFormatTransform) {
             activeSink.onFrame(frame)
             return
         }
@@ -157,7 +201,6 @@ class CasterBackgroundProcessor : VideoProcessor {
             return
         }
 
-        val rotation = normalizeRotation(frame.rotation)
         var outFrame: VideoFrame? = null
         try {
             val width = i420.width
@@ -173,30 +216,56 @@ class CasterBackgroundProcessor : VideoProcessor {
                 copyPlane(i420.dataU, i420.strideU, chromaW, chromaH, srcU)
                 copyPlane(i420.dataV, i420.strideV, chromaW, chromaH, srcV)
 
-                submitInferenceIfIdle(width, height, rotation)
+                var useComposed = false
+                if (activeMode != CasterBackgroundMode.NONE) {
+                    submitInferenceIfIdle(width, height, rotation)
 
-                val mask = latestMask
-                if (mask == null || mask.rotation != rotation || mask.generation != maskGeneration.get()) {
-                    // Sin máscara válida todavía para esta orientación: evitar congelar el video.
-                    activeSink.onFrame(frame)
-                    return
-                }
+                    val mask = latestMask
+                    if (mask != null && mask.rotation == rotation && mask.generation == maskGeneration.get()) {
+                        when (activeMode) {
+                            CasterBackgroundMode.CHROMA_GREEN -> {
+                                composeChromaGreen(width, height, rotation, mask)
+                                useComposed = true
+                            }
 
-                when (activeMode) {
-                    CasterBackgroundMode.CHROMA_GREEN -> composeChromaGreen(width, height, rotation, mask)
-                    CasterBackgroundMode.BLUR -> composeBlurredBackground(width, height, rotation, mask)
-                    CasterBackgroundMode.NONE -> {
-                        activeSink.onFrame(frame)
-                        return
+                            CasterBackgroundMode.BLUR -> {
+                                composeBlurredBackground(width, height, rotation, mask)
+                                useComposed = true
+                            }
+
+                            CasterBackgroundMode.NONE -> Unit
+                        }
                     }
                 }
 
-                val outBuffer = JavaI420Buffer.allocate(width, height)
-                writePlane(outY, width, height, outBuffer.dataY, outBuffer.strideY)
-                writePlane(outU, chromaW, chromaH, outBuffer.dataU, outBuffer.strideU)
-                writePlane(outV, chromaW, chromaH, outBuffer.dataV, outBuffer.strideV)
+                val planeY = if (useComposed) outY else srcY
+                val planeU = if (useComposed) outU else srcU
+                val planeV = if (useComposed) outV else srcV
 
-                outFrame = VideoFrame(outBuffer, frame.rotation, frame.timestampNs)
+                if (needsFormatTransform) {
+                    ensureFinalBuffers(targetW, targetH)
+                    transformPlane(planeY, width, height, finalY, targetW, targetH, rotation, uxMapY, uyMapY)
+                    transformPlane(planeU, chromaW, chromaH, finalU, finalCW, finalCH, rotation, uxMapC, uyMapC)
+                    transformPlane(planeV, chromaW, chromaH, finalV, finalCW, finalCH, rotation, uxMapC, uyMapC)
+
+                    val outBuffer = JavaI420Buffer.allocate(targetW, targetH)
+                    writePlane(finalY, targetW, targetH, outBuffer.dataY, outBuffer.strideY)
+                    writePlane(finalU, finalCW, finalCH, outBuffer.dataU, outBuffer.strideU)
+                    writePlane(finalV, finalCW, finalCH, outBuffer.dataV, outBuffer.strideV)
+
+                    outFrame = VideoFrame(outBuffer, 0, frame.timestampNs)
+                } else if (useComposed) {
+                    val outBuffer = JavaI420Buffer.allocate(width, height)
+                    writePlane(outY, width, height, outBuffer.dataY, outBuffer.strideY)
+                    writePlane(outU, chromaW, chromaH, outBuffer.dataU, outBuffer.strideU)
+                    writePlane(outV, chromaW, chromaH, outBuffer.dataV, outBuffer.strideV)
+
+                    outFrame = VideoFrame(outBuffer, frame.rotation, frame.timestampNs)
+                } else {
+                    // Sin máscara lista y geometría coincidente: pasar el frame original sin congelar.
+                    activeSink.onFrame(frame)
+                    return
+                }
             }
 
             val composed = outFrame
@@ -610,6 +679,114 @@ class CasterBackgroundProcessor : VideoProcessor {
         outV = ByteArray(cSize)
     }
 
+    private fun ensureFinalBuffers(targetW: Int, targetH: Int) {
+        if (finalW == targetW && finalH == targetH && finalY.isNotEmpty()) return
+        finalW = targetW
+        finalH = targetH
+        finalCW = (targetW + 1) / 2
+        finalCH = (targetH + 1) / 2
+        val ySize = targetW * targetH
+        val cSize = finalCW * finalCH
+        finalY = ByteArray(ySize)
+        finalU = ByteArray(cSize)
+        finalV = ByteArray(cSize)
+        uxMapY = IntArray(targetW)
+        uyMapY = IntArray(targetH)
+        uxMapC = IntArray(finalCW)
+        uyMapC = IntArray(finalCH)
+    }
+
+    /**
+     * Rota (sentido horario), recorta centrado para respetar la relación de aspecto destino
+     * y escala un plano I420 dejando salida vertical (`rotation = 0`).
+     */
+    private fun transformPlane(
+        src: ByteArray,
+        srcW: Int,
+        srcH: Int,
+        dst: ByteArray,
+        dstW: Int,
+        dstH: Int,
+        rotation: Int,
+        uxMap: IntArray,
+        uyMap: IntArray,
+    ) {
+        val isQuarter = rotation == 90 || rotation == 270
+        val upW = if (isQuarter) srcH else srcW
+        val upH = if (isQuarter) srcW else srcH
+
+        val srcAspect = upW.toFloat() / upH.toFloat()
+        val dstAspect = dstW.toFloat() / dstH.toFloat()
+        val cropW: Float
+        val cropH: Float
+        if (srcAspect > dstAspect) {
+            cropH = upH.toFloat()
+            cropW = cropH * dstAspect
+        } else {
+            cropW = upW.toFloat()
+            cropH = cropW / dstAspect
+        }
+        val cropX0 = (upW - cropW) * 0.5f
+        val cropY0 = (upH - cropH) * 0.5f
+
+        for (ox in 0 until dstW) {
+            uxMap[ox] = (cropX0 + ((ox + 0.5f) / dstW) * cropW - 0.5f)
+                .toInt()
+                .coerceIn(0, upW - 1)
+        }
+        for (oy in 0 until dstH) {
+            uyMap[oy] = (cropY0 + ((oy + 0.5f) / dstH) * cropH - 0.5f)
+                .toInt()
+                .coerceIn(0, upH - 1)
+        }
+
+        val maxBx = srcW - 1
+        val maxBy = srcH - 1
+        var dstIdx = 0
+        when (rotation) {
+            90 -> {
+                for (oy in 0 until dstH) {
+                    val bx = uyMap[oy]
+                    for (ox in 0 until dstW) {
+                        val by = maxBy - uxMap[ox]
+                        dst[dstIdx++] = src[by * srcW + bx]
+                    }
+                }
+            }
+
+            180 -> {
+                for (oy in 0 until dstH) {
+                    val by = maxBy - uyMap[oy]
+                    val rowOffset = by * srcW
+                    for (ox in 0 until dstW) {
+                        val bx = maxBx - uxMap[ox]
+                        dst[dstIdx++] = src[rowOffset + bx]
+                    }
+                }
+            }
+
+            270 -> {
+                for (oy in 0 until dstH) {
+                    val bx = maxBx - uyMap[oy]
+                    for (ox in 0 until dstW) {
+                        val by = uxMap[ox]
+                        dst[dstIdx++] = src[by * srcW + bx]
+                    }
+                }
+            }
+
+            else -> {
+                for (oy in 0 until dstH) {
+                    val by = uyMap[oy]
+                    val rowOffset = by * srcW
+                    for (ox in 0 until dstW) {
+                        dst[dstIdx++] = src[rowOffset + uxMap[ox]]
+                    }
+                }
+            }
+        }
+    }
+
     private fun ensureInferBuffer(width: Int, height: Int) {
         val targetW = (((width / INFER_DOWNSCALE) / 2) * 2).coerceAtLeast(2)
         val targetH = (((height / INFER_DOWNSCALE) / 2) * 2).coerceAtLeast(2)
@@ -713,6 +890,17 @@ class CasterBackgroundProcessor : VideoProcessor {
             outY = ByteArray(0)
             outU = ByteArray(0)
             outV = ByteArray(0)
+            finalW = 0
+            finalH = 0
+            finalCW = 0
+            finalCH = 0
+            finalY = ByteArray(0)
+            finalU = ByteArray(0)
+            finalV = ByteArray(0)
+            uxMapY = IntArray(0)
+            uyMapY = IntArray(0)
+            uxMapC = IntArray(0)
+            uyMapC = IntArray(0)
             inferW = 0
             inferH = 0
             nv21Buffer = ByteArray(0)

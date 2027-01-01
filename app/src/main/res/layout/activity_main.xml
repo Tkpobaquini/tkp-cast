@@ -359,104 +359,132 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- Interfaz de Cabina para Caster / Co-Caster -->
-    <LinearLayout
+    <!-- Interfaz de Cabina en vivo (Caster / Co-Caster) reorganizada por ConstraintSet -->
+    <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/boothSection"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical"
         android:visibility="gone">
 
-        <!-- Cabecera compacta de cabina -->
-        <LinearLayout
-            android:layout_width="match_parent"
+        <androidx.constraintlayout.widget.Guideline
+            android:id="@+id/boothSplitGuideline"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:orientation="vertical"
+            app:layout_constraintGuide_percent="1.0" />
+
+        <!-- Píldora verde de estado + sala -->
+        <LinearLayout
+            android:id="@+id/boothHeaderPill"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_pill_live"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="12dp"
+            app:layout_constrainedWidth="true"
+            app:layout_constraintBottom_toBottomOf="@id/btnBoothHeaderSettings"
+            app:layout_constraintEnd_toStartOf="@id/boothAudioRoutePill"
+            app:layout_constraintHorizontal_bias="0"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="@id/btnBoothHeaderSettings">
 
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
+            <View
+                android:id="@+id/boothLiveDot"
+                android:layout_width="8dp"
+                android:layout_height="8dp"
+                android:background="@drawable/bg_live_dot" />
 
-                <TextView
-                    android:id="@+id/boothBadge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/badge_connecting"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/boothRoomTitle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="@color/text_primary"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
+            <TextView
+                android:id="@+id/boothBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:gravity="end"
-                android:orientation="vertical">
-
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_chip_cyan"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="8dp"
-                    android:paddingTop="3dp"
-                    android:paddingEnd="8dp"
-                    android:paddingBottom="3dp">
-
-                    <ImageView
-                        android:layout_width="14dp"
-                        android:layout_height="14dp"
-                        android:importantForAccessibility="no"
-                        android:src="@drawable/ic_headset" />
-
-                    <TextView
-                        android:id="@+id/boothAudioRoute"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:maxLines="1"
-                        android:text="@string/audio_route_speaker"
-                        android:textColor="@color/accent_cyan"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/boothCameraState"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="@string/booth_cam_front_on"
-                    android:textColor="@color/text_muted"
-                    android:textSize="11sp"
-                    android:visibility="gone" />
-            </LinearLayout>
+                android:layout_marginStart="6dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/badge_connecting"
+                android:textColor="@color/accent_green"
+                android:textSize="12sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Parte superior: video principal de la sala LiveKit (feed de la partida) -->
+        <!-- Indicador compacto de salida de audio -->
+        <LinearLayout
+            android:id="@+id/boothAudioRoutePill"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_pill_neutral"
+            android:contentDescription="@string/cd_audio_output"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            app:layout_constrainedWidth="true"
+            app:layout_constraintBottom_toBottomOf="@id/btnBoothHeaderSettings"
+            app:layout_constraintEnd_toStartOf="@id/btnBoothHeaderSettings"
+            app:layout_constraintStart_toEndOf="@id/boothHeaderPill"
+            app:layout_constraintTop_toTopOf="@id/btnBoothHeaderSettings">
+
+            <ImageView
+                android:id="@+id/boothAudioIcon"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_speaker" />
+
+            <TextView
+                android:id="@+id/boothAudioRoute"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/audio_route_speaker"
+                android:textColor="@color/accent_cyan"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Botón de Ajustes en cabecera (solo vertical) -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnBoothHeaderSettings"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:contentDescription="@string/cd_settings"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            app:backgroundTint="@color/bg_card"
+            app:cornerRadius="999dp"
+            app:icon="@drawable/ic_settings"
+            app:iconGravity="textStart"
+            app:iconPadding="0dp"
+            app:iconSize="18dp"
+            app:iconTint="@color/text_primary"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
+            app:strokeColor="@color/border_subtle"
+            app:strokeWidth="1dp" />
+
+        <!-- Visor principal de la sala LiveKit (SCALE_ASPECT_FIT sobre #000000) -->
         <FrameLayout
-            android:layout_width="match_parent"
+            android:id="@+id/boothVideoContainer"
+            android:layout_width="0dp"
             android:layout_height="0dp"
-            android:layout_marginTop="12dp"
-            android:layout_weight="1"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="10dp"
             android:background="@drawable/bg_video_frame"
-            android:minHeight="160dp"
-            android:padding="1dp">
+            android:padding="1dp"
+            app:layout_constraintBottom_toTopOf="@id/boothPanelBg"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/btnBoothHeaderSettings">
 
             <io.livekit.android.renderer.SurfaceViewRenderer
                 android:id="@+id/gameVideoRenderer"
@@ -511,289 +539,193 @@
                 android:visibility="gone" />
         </FrameLayout>
 
-        <!-- Control de volumen local del juego en audífonos -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:paddingStart="14dp"
-            android:paddingTop="10dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="6dp">
+        <!-- Fondo de barra inferior (vertical) / panel derecho 30% (horizontal) -->
+        <View
+            android:id="@+id/boothPanelBg"
+            android:layout_width="0dp"
+            android:layout_height="66dp"
+            android:background="@drawable/bg_booth_panel"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent" />
 
-            <LinearLayout
+        <!-- Botón Mic con indicador visual de nivel de voz integrado -->
+        <FrameLayout
+            android:id="@+id/boothMicSlot"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="6dp"
+            app:layout_constraintBottom_toBottomOf="@id/boothPanelBg"
+            app:layout_constraintEnd_toStartOf="@id/btnToggleCamera"
+            app:layout_constraintHorizontal_weight="1.35"
+            app:layout_constraintStart_toStartOf="@id/boothPanelBg"
+            app:layout_constraintTop_toTopOf="@id/boothPanelBg"
+            app:layout_goneMarginEnd="6dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnToggleMic"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_volume"
-                    app:tint="@color/text_secondary" />
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:text="@string/booth_game_volume"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/gameVolumePercent"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="@string/booth_volume_default"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <com.google.android.material.slider.Slider
-                android:id="@+id/gameVolumeSlider"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:stepSize="1"
-                android:value="100"
-                android:valueFrom="0"
-                android:valueTo="100"
-                app:labelBehavior="gone"
-                app:thumbColor="@color/accent_cyan"
-                app:trackColorActive="@color/accent_cyan"
-                app:trackColorInactive="@color/bg_surface_elevated" />
-        </LinearLayout>
-
-        <!-- Indicador visual de nivel de voz / speaking -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:paddingStart="14dp"
-            android:paddingTop="10dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="12dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <View
-                    android:id="@+id/speakingDot"
-                    android:layout_width="10dp"
-                    android:layout_height="10dp"
-                    android:background="@drawable/bg_speaking_dot" />
-
-                <TextView
-                    android:id="@+id/micMeterLabel"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:text="@string/booth_mic_active"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                android:layout_height="match_parent"
+                android:contentDescription="@string/btn_mic_on"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="4dp"
+                android:textAllCaps="false"
+                android:textColor="@color/bg_base"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/accent_green"
+                app:cornerRadius="12dp"
+                app:icon="@drawable/ic_mic_on"
+                app:iconGravity="textStart"
+                app:iconPadding="6dp"
+                app:iconSize="20dp"
+                app:iconTint="@color/bg_base" />
 
             <com.google.android.material.progressindicator.LinearProgressIndicator
                 android:id="@+id/micLevelBar"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_gravity="bottom"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="8dp"
+                android:layout_marginBottom="4dp"
                 android:max="100"
                 android:progress="0"
-                app:indicatorColor="@color/accent_green"
-                app:trackColor="@color/bg_surface_elevated"
-                app:trackCornerRadius="4dp"
-                app:trackThickness="8dp" />
-        </LinearLayout>
+                app:indicatorColor="@color/bg_base"
+                app:trackColor="#4D000000"
+                app:trackCornerRadius="2dp"
+                app:trackThickness="3dp" />
+        </FrameLayout>
 
-        <!-- Parte inferior: controles grandes y claros -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:orientation="horizontal">
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnToggleCamera"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@string/btn_cam_on"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:textAllCaps="false"
+            android:textColor="@color/bg_base"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            app:backgroundTint="@color/accent_cyan"
+            app:cornerRadius="12dp"
+            app:icon="@drawable/ic_cam_on"
+            app:iconGravity="textStart"
+            app:iconPadding="6dp"
+            app:iconSize="20dp"
+            app:iconTint="@color/bg_base"
+            app:layout_constraintBottom_toBottomOf="@id/boothPanelBg"
+            app:layout_constraintEnd_toStartOf="@id/btnSwitchCamera"
+            app:layout_constraintHorizontal_weight="1"
+            app:layout_constraintStart_toEndOf="@id/boothMicSlot"
+            app:layout_constraintTop_toTopOf="@id/boothPanelBg"
+            app:layout_goneMarginEnd="6dp" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnToggleMic"
-                android:layout_width="0dp"
-                android:layout_height="60dp"
-                android:layout_weight="1"
-                android:text="@string/btn_mic_on"
-                android:textAllCaps="false"
-                android:textColor="@color/bg_base"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent_green"
-                app:cornerRadius="14dp"
-                app:icon="@drawable/ic_mic_on"
-                app:iconGravity="textStart"
-                app:iconPadding="8dp"
-                app:iconTint="@color/bg_base" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSwitchCamera"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@string/btn_flip_camera"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            app:backgroundTint="@color/bg_surface_elevated"
+            app:cornerRadius="12dp"
+            app:icon="@drawable/ic_flip_camera"
+            app:iconGravity="textStart"
+            app:iconPadding="6dp"
+            app:iconSize="20dp"
+            app:iconTint="@color/text_primary"
+            app:layout_constraintBottom_toBottomOf="@id/boothPanelBg"
+            app:layout_constraintEnd_toStartOf="@id/btnBoothSettings"
+            app:layout_constraintHorizontal_weight="1"
+            app:layout_constraintStart_toEndOf="@id/btnToggleCamera"
+            app:layout_constraintTop_toTopOf="@id/boothPanelBg"
+            app:layout_goneMarginEnd="6dp"
+            app:strokeColor="@color/border_subtle"
+            app:strokeWidth="1dp" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnToggleCamera"
-                android:layout_width="0dp"
-                android:layout_height="60dp"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:text="@string/btn_cam_on"
-                android:textAllCaps="false"
-                android:textColor="@color/bg_base"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                android:visibility="gone"
-                app:backgroundTint="@color/accent_cyan"
-                app:cornerRadius="14dp"
-                app:icon="@drawable/ic_cam_on"
-                app:iconGravity="textStart"
-                app:iconPadding="8dp"
-                app:iconTint="@color/bg_base" />
-        </LinearLayout>
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnBoothSettings"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@string/cd_settings"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/bg_surface_elevated"
+            app:cornerRadius="12dp"
+            app:icon="@drawable/ic_settings"
+            app:iconGravity="textStart"
+            app:iconPadding="6dp"
+            app:iconSize="20dp"
+            app:iconTint="@color/text_primary"
+            app:layout_constraintBottom_toBottomOf="@id/boothPanelBg"
+            app:layout_constraintEnd_toStartOf="@id/btnBoothDisconnect"
+            app:layout_constraintHorizontal_weight="0.9"
+            app:layout_constraintStart_toEndOf="@id/btnSwitchCamera"
+            app:layout_constraintTop_toTopOf="@id/boothPanelBg"
+            app:strokeColor="@color/border_subtle"
+            app:strokeWidth="1dp" />
 
-        <!-- Selector compacto de fondo de cámara (solo Modo Caster) -->
-        <LinearLayout
-            android:id="@+id/backgroundModeRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:visibility="gone">
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnBoothDisconnect"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="@string/cd_disconnect"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:textAllCaps="false"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/accent_disconnect"
+            app:cornerRadius="12dp"
+            app:icon="@drawable/ic_disconnect"
+            app:iconGravity="textStart"
+            app:iconPadding="6dp"
+            app:iconSize="20dp"
+            app:iconTint="@color/white"
+            app:layout_constraintBottom_toBottomOf="@id/boothPanelBg"
+            app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+            app:layout_constraintHorizontal_weight="1"
+            app:layout_constraintStart_toEndOf="@id/btnBoothSettings"
+            app:layout_constraintTop_toTopOf="@id/boothPanelBg" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:text="@string/label_caster_background"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <com.google.android.material.button.MaterialButtonToggleGroup
-                android:id="@+id/backgroundToggleGroup"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                app:checkedButton="@id/btnBgNone"
-                app:selectionRequired="true"
-                app:singleSelection="true">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnBgNone"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="38dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:maxLines="1"
-                    android:minHeight="0dp"
-                    android:paddingStart="6dp"
-                    android:paddingEnd="6dp"
-                    android:text="@string/bg_mode_normal"
-                    android:textAllCaps="false"
-                    android:textColor="@color/selector_mode_text"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    app:backgroundTint="@color/selector_mode_bg"
-                    app:strokeColor="@color/border_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnBgChroma"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="38dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:maxLines="1"
-                    android:minHeight="0dp"
-                    android:paddingStart="6dp"
-                    android:paddingEnd="6dp"
-                    android:text="@string/bg_mode_chroma"
-                    android:textAllCaps="false"
-                    android:textColor="@color/selector_mode_text"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    app:backgroundTint="@color/selector_mode_bg"
-                    app:strokeColor="@color/border_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnBgBlur"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="0dp"
-                    android:layout_height="38dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:maxLines="1"
-                    android:minHeight="0dp"
-                    android:paddingStart="6dp"
-                    android:paddingEnd="6dp"
-                    android:text="@string/bg_mode_blur"
-                    android:textAllCaps="false"
-                    android:textColor="@color/selector_mode_text"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    app:backgroundTint="@color/selector_mode_bg"
-                    app:strokeColor="@color/border_subtle" />
-            </com.google.android.material.button.MaterialButtonToggleGroup>
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSwitchCamera"
-                android:layout_width="0dp"
-                android:layout_height="54dp"
-                android:layout_marginEnd="10dp"
-                android:layout_weight="1"
-                android:text="@string/btn_flip_camera"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="14sp"
-                android:textStyle="bold"
-                android:visibility="gone"
-                app:backgroundTint="@color/bg_surface_elevated"
-                app:cornerRadius="14dp"
-                app:icon="@drawable/ic_flip_camera"
-                app:iconGravity="textStart"
-                app:iconPadding="8dp"
-                app:iconTint="@color/text_primary"
-                app:strokeColor="@color/border_subtle"
-                app:strokeWidth="1dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnBoothDisconnect"
-                android:layout_width="0dp"
-                android:layout_height="54dp"
-                android:layout_weight="1"
-                android:text="@string/btn_disconnect"
-                android:textAllCaps="false"
-                android:textColor="@color/white"
-                android:textSize="15sp"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent_orange"
-                app:cornerRadius="14dp" />
-        </LinearLayout>
-
-    </LinearLayout>
+    </androidx.constraintlayout.widget.ConstraintLayout>
 </FrameLayout>

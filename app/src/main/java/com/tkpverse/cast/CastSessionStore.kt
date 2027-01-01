@@ -1,6 +1,7 @@
 package com.tkpverse.cast
 
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.RemoteVideoTrack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +57,9 @@ sealed interface CastUiState {
         val isCameraEnabled: Boolean = false,
         val isFrontCamera: Boolean = true,
         val backgroundMode: CasterBackgroundMode = CasterBackgroundMode.NONE,
+        val cameraFormat: CasterCameraFormat = CasterCameraFormat.LANDSCAPE_16_9,
+        val noiseSuppressionEnabled: Boolean = true,
+        val audioOutputPreference: CastAudioOutputPreference = CastAudioOutputPreference.SPEAKER,
         val audioRoute: AudioRouteInfo = AudioRouteInfo(),
     ) : CastUiState
 
@@ -74,6 +78,9 @@ object CastSessionStore {
     private val _activeRoom = MutableStateFlow<Room?>(null)
     val activeRoom: StateFlow<Room?> = _activeRoom.asStateFlow()
 
+    private val _localCameraTrack = MutableStateFlow<LocalVideoTrack?>(null)
+    val localCameraTrack: StateFlow<LocalVideoTrack?> = _localCameraTrack.asStateFlow()
+
     private val _gameFeed = MutableStateFlow(GameFeedState())
     val gameFeed: StateFlow<GameFeedState> = _gameFeed.asStateFlow()
 
@@ -85,6 +92,15 @@ object CastSessionStore {
 
     private val _backgroundMode = MutableStateFlow(CasterBackgroundMode.NONE)
     val backgroundMode: StateFlow<CasterBackgroundMode> = _backgroundMode.asStateFlow()
+
+    private val _cameraFormat = MutableStateFlow(CasterCameraFormat.LANDSCAPE_16_9)
+    val cameraFormat: StateFlow<CasterCameraFormat> = _cameraFormat.asStateFlow()
+
+    private val _noiseSuppressionEnabled = MutableStateFlow(true)
+    val noiseSuppressionEnabled: StateFlow<Boolean> = _noiseSuppressionEnabled.asStateFlow()
+
+    private val _audioOutputPreference = MutableStateFlow(CastAudioOutputPreference.SPEAKER)
+    val audioOutputPreference: StateFlow<CastAudioOutputPreference> = _audioOutputPreference.asStateFlow()
 
     fun setPending(session: PendingCastSession) {
         pendingSession = session
@@ -108,6 +124,10 @@ object CastSessionStore {
         _activeRoom.value = room
     }
 
+    fun setLocalCameraTrack(track: LocalVideoTrack?) {
+        _localCameraTrack.value = track
+    }
+
     fun setGameFeed(track: RemoteVideoTrack?, label: String?) {
         _gameFeed.value = GameFeedState(track = track, label = label)
     }
@@ -125,10 +145,26 @@ object CastSessionStore {
         _backgroundMode.value = mode
     }
 
+    fun setCameraFormat(format: CasterCameraFormat) {
+        _cameraFormat.value = format
+    }
+
+    fun setNoiseSuppressionEnabled(enabled: Boolean) {
+        _noiseSuppressionEnabled.value = enabled
+    }
+
+    fun setAudioOutputPreference(preference: CastAudioOutputPreference) {
+        _audioOutputPreference.value = preference
+    }
+
     fun resetBoothMedia() {
         _gameFeed.value = GameFeedState()
         _micMeter.value = MicMeterState()
         _backgroundMode.value = CasterBackgroundMode.NONE
+        _cameraFormat.value = CasterCameraFormat.LANDSCAPE_16_9
+        _noiseSuppressionEnabled.value = true
+        _audioOutputPreference.value = CastAudioOutputPreference.SPEAKER
+        _localCameraTrack.value = null
         _activeRoom.value = null
     }
 }

@@ -2,4 +2,10 @@
 <resources>
     <dimen name="screen_padding_h">20dp</dimen>
     <dimen name="screen_padding_v">24dp</dimen>
+    <dimen name="booth_padding_h">10dp</dimen>
+    <dimen name="booth_padding_v">10dp</dimen>
+    <dimen name="preview_16_9_w">240dp</dimen>
+    <dimen name="preview_16_9_h">135dp</dimen>
+    <dimen name="preview_9_16_w">126dp</dimen>
+    <dimen name="preview_9_16_h">224dp</dimen>
 </resources>

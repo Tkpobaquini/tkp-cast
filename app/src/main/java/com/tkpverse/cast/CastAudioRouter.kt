@@ -11,15 +11,29 @@ import androidx.annotation.RequiresApi
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.audio.AudioSwitchHandler
 
+enum class CastAudioOutputPreference(val id: String) {
+    SPEAKER("speaker"),
+    HEADPHONES("headphones");
+
+    companion object {
+        fun fromId(raw: String?): CastAudioOutputPreference {
+            return entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: SPEAKER
+        }
+    }
+}
+
 data class AudioRouteInfo(
     val outputLabel: String = "",
     val hasHeadsetConnected: Boolean = false,
     val hasUsbMicConnected: Boolean = false,
+    val effectivePreference: CastAudioOutputPreference = CastAudioOutputPreference.SPEAKER,
 )
 
 /**
  * Gestiona el enrutamiento de audio para cabina (Caster / Co-Caster):
- * - Prioriza audífonos con cable / USB-C y Bluetooth sobre el altavoz.
+ * - Al iniciar, usa [CastAudioOutputPreference.HEADPHONES] solo si hay auriculares/Bluetooth
+ *   conectados; en caso contrario arranca en [CastAudioOutputPreference.SPEAKER].
+ * - Permite alternar manualmente en caliente entre Altavoz y Audífonos desde Ajustes.
  * - Soporta micrófonos USB-C (lavalier) sin desviar la salida al altavoz.
  * - No se instancia en Modo Jugador para no alterar el audio del juego.
  */
@@ -30,16 +44,31 @@ class CastAudioRouter(
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var audioSwitchHandler: AudioSwitchHandler? = null
     private var registered = false
     private var previousAudioMode: Int? = null
     private var previousSpeakerphoneOn: Boolean? = null
 
+    @Volatile
+    private var outputPreference: CastAudioOutputPreference? = null
+
+    private var lastHadExternalHeadset = false
+
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            val hasExternalNow = hasExternalHeadsetOutput()
+            if (hasExternalNow && !lastHadExternalHeadset) {
+                // Al conectar audífonos/Bluetooth en vivo, cambiar automáticamente a ellos.
+                outputPreference = CastAudioOutputPreference.HEADPHONES
+            }
             enforcePreferredRoute()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            val hasExternalNow = hasExternalHeadsetOutput()
+            if (!hasExternalNow && lastHadExternalHeadset && outputPreference == CastAudioOutputPreference.HEADPHONES) {
+                outputPreference = CastAudioOutputPreference.SPEAKER
+            }
             enforcePreferredRoute()
         }
     }
@@ -48,7 +77,7 @@ class CastAudioRouter(
      * Crea un [AudioSwitchHandler] configurado antes de conectar la sala LiveKit.
      */
     fun createAudioSwitchHandler(): AudioSwitchHandler {
-        return AudioSwitchHandler(context).apply {
+        val handler = AudioSwitchHandler(context).apply {
             manageAudioFocus = true
             audioMode = AudioManager.MODE_IN_COMMUNICATION
             forceHandleAudioRouting = true
@@ -59,6 +88,8 @@ class CastAudioRouter(
                 AudioDevice.Earpiece::class.java,
             )
         }
+        audioSwitchHandler = handler
+        return handler
     }
 
     fun start() {
@@ -68,8 +99,31 @@ class CastAudioRouter(
         @Suppress("DEPRECATION")
         previousSpeakerphoneOn = audioManager.isSpeakerphoneOn
 
+        val hasExternalNow = hasExternalHeadsetOutput()
+        lastHadExternalHeadset = hasExternalNow
+        if (outputPreference == null) {
+            outputPreference = if (hasExternalNow) {
+                CastAudioOutputPreference.HEADPHONES
+            } else {
+                CastAudioOutputPreference.SPEAKER
+            }
+        }
+
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
         enforcePreferredRoute()
+    }
+
+    fun setOutputPreference(preference: CastAudioOutputPreference) {
+        outputPreference = preference
+        enforcePreferredRoute()
+    }
+
+    fun getOutputPreference(): CastAudioOutputPreference {
+        return outputPreference ?: if (hasExternalHeadsetOutput()) {
+            CastAudioOutputPreference.HEADPHONES
+        } else {
+            CastAudioOutputPreference.SPEAKER
+        }
     }
 
     fun enforcePreferredRoute() {
@@ -84,48 +138,82 @@ class CastAudioRouter(
         }
 
         val hasExternalHeadset = outputs.any { isExternalHeadsetOutput(it) }
+        lastHadExternalHeadset = hasExternalHeadset
+
+        val activePreference = outputPreference ?: if (hasExternalHeadset) {
+            CastAudioOutputPreference.HEADPHONES
+        } else {
+            CastAudioOutputPreference.SPEAKER
+        }
+        outputPreference = activePreference
+
+        syncAudioSwitchDevice(activePreference)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            enforceCommunicationDeviceApi31()
+            enforceCommunicationDeviceApi31(activePreference)
         } else {
-            enforceLegacyRoute(hasExternalHeadset)
+            enforceLegacyRoute(activePreference)
         }
 
-        val label = resolveOutputLabel(outputs, hasExternalHeadset, hasUsbMic)
+        val label = resolveOutputLabel(outputs, activePreference, hasExternalHeadset, hasUsbMic)
         onRouteChanged(
             AudioRouteInfo(
                 outputLabel = label,
                 hasHeadsetConnected = hasExternalHeadset,
                 hasUsbMicConnected = hasUsbMic,
+                effectivePreference = activePreference,
             ),
         )
     }
 
+    private fun syncAudioSwitchDevice(preference: CastAudioOutputPreference) {
+        val handler = audioSwitchHandler ?: return
+        try {
+            val devices = handler.availableAudioDevices
+            val target = when (preference) {
+                CastAudioOutputPreference.SPEAKER ->
+                    devices.firstOrNull { it is AudioDevice.Speakerphone }
+
+                CastAudioOutputPreference.HEADPHONES ->
+                    devices.firstOrNull { it is AudioDevice.WiredHeadset }
+                        ?: devices.firstOrNull { it is AudioDevice.BluetoothHeadset }
+                        ?: devices.firstOrNull { it is AudioDevice.Earpiece }
+            }
+            if (target != null && handler.selectedAudioDevice != target) {
+                handler.selectDevice(target)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     @RequiresApi(Build.VERSION_CODES.S)
-    private fun enforceCommunicationDeviceApi31() {
+    private fun enforceCommunicationDeviceApi31(preference: CastAudioOutputPreference) {
         try {
             val candidates = audioManager.availableCommunicationDevices
-            val preferredExternal = pickPreferredExternalDevice(candidates)
             val current = audioManager.communicationDevice
+            val targetDevice = when (preference) {
+                CastAudioOutputPreference.SPEAKER ->
+                    candidates.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
 
-            if (preferredExternal != null) {
-                if (current?.id != preferredExternal.id) {
-                    audioManager.setCommunicationDevice(preferredExternal)
+                CastAudioOutputPreference.HEADPHONES ->
+                    pickPreferredExternalDevice(candidates)
+                        ?: candidates.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+            }
+
+            if (targetDevice != null) {
+                if (current?.id != targetDevice.id) {
+                    audioManager.setCommunicationDevice(targetDevice)
                 }
-            } else if (current != null && isExternalHeadsetOutput(current)) {
-                audioManager.clearCommunicationDevice()
             }
         } catch (_: Exception) {
             // Algunos fabricantes restringen setCommunicationDevice fuera de foco de audio.
         }
     }
 
-    private fun enforceLegacyRoute(hasExternalHeadset: Boolean) {
+    private fun enforceLegacyRoute(preference: CastAudioOutputPreference) {
         try {
-            if (hasExternalHeadset) {
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = false
-            }
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = (preference == CastAudioOutputPreference.SPEAKER)
         } catch (_: Exception) {
         }
     }
@@ -138,6 +226,11 @@ class CastAudioRouter(
             ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_DEVICE && it.isSink }
             ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET && it.isSink }
             ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && it.isSink }
+    }
+
+    private fun hasExternalHeadsetOutput(): Boolean {
+        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .any { isExternalHeadsetOutput(it) }
     }
 
     private fun isExternalHeadsetOutput(device: AudioDeviceInfo): Boolean {
@@ -164,36 +257,41 @@ class CastAudioRouter(
 
     private fun resolveOutputLabel(
         outputs: Array<out AudioDeviceInfo>,
+        preference: CastAudioOutputPreference,
         hasExternalHeadset: Boolean,
         hasUsbMic: Boolean,
     ): String {
-        val outputName = when {
-            outputs.any { it.isSink && it.type == AudioDeviceInfo.TYPE_USB_HEADSET } ->
-                context.getString(R.string.audio_route_usb_headset)
+        val outputName = if (preference == CastAudioOutputPreference.SPEAKER) {
+            context.getString(R.string.audio_route_speaker)
+        } else {
+            when {
+                outputs.any { it.isSink && it.type == AudioDeviceInfo.TYPE_USB_HEADSET } ->
+                    context.getString(R.string.audio_route_usb_headset)
 
-            outputs.any {
-                it.isSink && (
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                    )
-            } -> context.getString(R.string.audio_route_wired_headset)
+                outputs.any {
+                    it.isSink && (
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        )
+                } -> context.getString(R.string.audio_route_wired_headset)
 
-            outputs.any { it.isSink && it.type == AudioDeviceInfo.TYPE_USB_DEVICE } ->
-                context.getString(R.string.audio_route_usb_audio)
+                outputs.any { it.isSink && it.type == AudioDeviceInfo.TYPE_USB_DEVICE } ->
+                    context.getString(R.string.audio_route_usb_audio)
 
-            outputs.any {
-                it.isSink && (
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                        (
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                            )
-                    )
-            } -> context.getString(R.string.audio_route_bluetooth)
+                outputs.any {
+                    it.isSink && (
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                            (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                                )
+                        )
+                } -> context.getString(R.string.audio_route_bluetooth)
 
-            hasExternalHeadset -> context.getString(R.string.audio_route_wired_headset)
-            else -> context.getString(R.string.audio_route_speaker)
+                hasExternalHeadset -> context.getString(R.string.audio_route_wired_headset)
+                else -> context.getString(R.string.audio_output_headphones)
+            }
         }
 
         return if (hasUsbMic) {
@@ -214,6 +312,11 @@ class CastAudioRouter(
                 audioManager.unregisterAudioDeviceCallback(deviceCallback)
             } catch (_: Exception) {
             }
+        }
+
+        try {
+            audioSwitchHandler?.selectDevice(null)
+        } catch (_: Exception) {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -238,5 +341,7 @@ class CastAudioRouter(
 
         previousAudioMode = null
         previousSpeakerphoneOn = null
+        outputPreference = null
+        audioSwitchHandler = null
     }
 }

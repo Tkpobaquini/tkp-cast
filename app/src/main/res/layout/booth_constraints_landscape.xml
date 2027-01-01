@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/boothSection"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/boothSplitGuideline"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.70" />
+
+    <!-- Visor 70% izquierda -->
+    <View
+        android:id="@+id/boothVideoContainer"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_marginEnd="10dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toStartOf="@id/boothSplitGuideline"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Panel derecho 30% -->
+    <View
+        android:id="@+id/boothPanelBg"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toEndOf="@id/boothSplitGuideline"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <View
+        android:id="@+id/boothHeaderPill"
+        android:layout_width="0dp"
+        android:layout_height="30dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="10dp"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintStart_toStartOf="@id/boothPanelBg"
+        app:layout_constraintTop_toTopOf="@id/boothPanelBg" />
+
+    <View
+        android:id="@+id/boothAudioRoutePill"
+        android:layout_width="wrap_content"
+        android:layout_height="26dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="5dp"
+        android:layout_marginEnd="10dp"
+        app:layout_constrainedWidth="true"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintHorizontal_bias="0"
+        app:layout_constraintStart_toStartOf="@id/boothPanelBg"
+        app:layout_constraintTop_toBottomOf="@id/boothHeaderPill" />
+
+    <View
+        android:id="@+id/btnBoothHeaderSettings"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintTop_toTopOf="@id/boothPanelBg" />
+
+    <!-- Botones apilados ergonómicos en el panel derecho -->
+    <View
+        android:id="@+id/boothMicSlot"
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="10dp"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintStart_toStartOf="@id/boothPanelBg"
+        app:layout_constraintTop_toBottomOf="@id/boothAudioRoutePill" />
+
+    <View
+        android:id="@+id/btnToggleCamera"
+        android:layout_width="0dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="6dp"
+        android:layout_marginEnd="10dp"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintStart_toStartOf="@id/boothPanelBg"
+        app:layout_constraintTop_toBottomOf="@id/boothMicSlot" />
+
+    <View
+        android:id="@+id/btnSwitchCamera"
+        android:layout_width="0dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="6dp"
+        android:layout_marginEnd="10dp"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintStart_toStartOf="@id/boothPanelBg"
+        app:layout_constraintTop_toBottomOf="@id/btnToggleCamera" />
+
+    <View
+        android:id="@+id/btnBoothSettings"
+        android:layout_width="0dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="6dp"
+        android:layout_marginEnd="10dp"
+        app:layout_constraintBottom_toTopOf="@id/btnBoothDisconnect"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintStart_toStartOf="@id/boothPanelBg"
+        app:layout_constraintTop_toBottomOf="@id/btnSwitchCamera"
+        app:layout_constraintVertical_bias="0"
+        app:layout_goneMarginTop="6dp" />
+
+    <View
+        android:id="@+id/btnBoothDisconnect"
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginBottom="8dp"
+        app:layout_constraintBottom_toBottomOf="@id/boothPanelBg"
+        app:layout_constraintEnd_toEndOf="@id/boothPanelBg"
+        app:layout_constraintStart_toStartOf="@id/boothPanelBg" />
+
+</androidx.constraintlayout.widget.ConstraintLayout>
