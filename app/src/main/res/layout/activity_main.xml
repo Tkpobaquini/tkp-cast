@@ -488,8 +488,8 @@
 
             <io.livekit.android.renderer.SurfaceViewRenderer
                 android:id="@+id/gameVideoRenderer"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_gravity="center" />
 
             <LinearLayout
@@ -528,6 +528,7 @@
                 android:layout_gravity="top|start"
                 android:layout_margin="10dp"
                 android:background="@drawable/bg_chip_cyan"
+                android:ellipsize="end"
                 android:maxLines="1"
                 android:paddingStart="8dp"
                 android:paddingTop="3dp"
@@ -536,6 +537,19 @@
                 android:textColor="@color/accent_cyan"
                 android:textSize="11sp"
                 android:textStyle="bold"
+                android:visibility="gone" />
+
+            <!-- Mini cámara opcional (solo Modo Caster) en la esquina superior derecha.
+                 El TextureViewRenderer se instancia y libera dinámicamente según el switch. -->
+            <FrameLayout
+                android:id="@+id/boothMiniCamContainer"
+                android:layout_width="@dimen/mini_cam_16_9_w"
+                android:layout_height="@dimen/mini_cam_16_9_h"
+                android:layout_gravity="top|end"
+                android:layout_margin="10dp"
+                android:background="@drawable/bg_preview_frame"
+                android:clipToOutline="true"
+                android:padding="1dp"
                 android:visibility="gone" />
         </FrameLayout>
 

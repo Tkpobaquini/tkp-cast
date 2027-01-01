@@ -8,4 +8,8 @@
     <dimen name="preview_16_9_h">135dp</dimen>
     <dimen name="preview_9_16_w">126dp</dimen>
     <dimen name="preview_9_16_h">224dp</dimen>
+    <dimen name="mini_cam_16_9_w">112dp</dimen>
+    <dimen name="mini_cam_16_9_h">63dp</dimen>
+    <dimen name="mini_cam_9_16_w">64dp</dimen>
+    <dimen name="mini_cam_9_16_h">114dp</dimen>
 </resources>

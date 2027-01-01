@@ -1,5 +1,9 @@
 package com.tkpverse.cast
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.SegmentationMask
@@ -13,11 +17,18 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 enum class CasterBackgroundMode(val id: String) {
     NONE("none"),
     CHROMA_GREEN("chroma_green"),
-    BLUR("blur");
+    BLUR("blur"),
+    STUDIO_DARK("studio_dark"),
+    STUDIO_NEON("studio_neon"),
+    CUSTOM_IMAGE("custom_image");
+
+    val usesCachedBackground: Boolean
+        get() = this == STUDIO_DARK || this == STUDIO_NEON || this == CUSTOM_IMAGE
 
     companion object {
         fun fromId(raw: String?): CasterBackgroundMode {
@@ -44,7 +55,10 @@ enum class CasterCameraFormat(
 
 /**
  * Procesador de video en tiempo real para el Modo Caster:
- * - Recorte de fondo con Google ML Kit Selfie Segmentation ([NONE], [CHROMA_GREEN], [BLUR]).
+ * - Recorte de fondo con Google ML Kit Selfie Segmentation ([NONE], [CHROMA_GREEN], [BLUR],
+ *   [STUDIO_DARK], [STUDIO_NEON] y [CUSTOM_IMAGE]).
+ * - Los fondos [STUDIO_DARK], [STUDIO_NEON] y [CUSTOM_IMAGE] se pre-generan/convierten una sola
+ *   vez a planos I420 cacheados para `(targetWidth, targetHeight)` (0 asignaciones de Bitmap por frame).
  * - Formato manual fijo de salida ([LANDSCAPE_16_9] = 1280×720, [PORTRAIT_9_16] = 720×1280)
  *   independiente de la rotación física del teléfono, aplicado en caliente sin reconectar.
  */
@@ -93,6 +107,23 @@ class CasterBackgroundProcessor : VideoProcessor {
     private var uyMapY = IntArray(0)
     private var uxMapC = IntArray(0)
     private var uyMapC = IntArray(0)
+    private var maskNormX = FloatArray(0)
+    private var maskNormY = FloatArray(0)
+    private var maskNormCX = FloatArray(0)
+    private var maskNormCY = FloatArray(0)
+
+    // Fondo cacheado en planos I420 para STUDIO_DARK, STUDIO_NEON y CUSTOM_IMAGE (0 Bitmap/frame).
+    private var customSourceBitmap: Bitmap? = null
+    private var customBgVersion = 0
+    private var cachedBgMode: CasterBackgroundMode? = null
+    private var cachedBgW = 0
+    private var cachedBgH = 0
+    private var cachedBgCW = 0
+    private var cachedBgCH = 0
+    private var cachedBgCustomVersion = -1
+    private var cachedBgY = ByteArray(0)
+    private var cachedBgU = ByteArray(0)
+    private var cachedBgV = ByteArray(0)
 
     // Buffers para inferencia reducida NV21.
     private var inferW = 0
@@ -142,7 +173,30 @@ class CasterBackgroundProcessor : VideoProcessor {
             maskGeneration.incrementAndGet()
             latestMask = null
             closeSegmenter()
-            clearScratchBuffers()
+            clearScratchBuffers(recycleCustomBitmap = false)
+        } else if (!newMode.usesCachedBackground) {
+            synchronized(bufferLock) {
+                invalidateCachedBackgroundLocked()
+            }
+        }
+    }
+
+    /**
+     * Asigna o limpia la imagen fuente del modo [CasterBackgroundMode.CUSTOM_IMAGE].
+     * La propiedad del [Bitmap] se transfiere al procesador para poder regenerar los planos I420
+     * al cambiar entre 16:9 y 9:16 sin volver a leer del selector de galería.
+     */
+    fun setCustomBackgroundBitmap(bitmap: Bitmap?) {
+        synchronized(bufferLock) {
+            val previous = customSourceBitmap
+            if (previous !== bitmap) {
+                customSourceBitmap = bitmap
+                customBgVersion += 1
+                invalidateCachedBackgroundLocked()
+                if (previous != null && !previous.isRecycled) {
+                    previous.recycle()
+                }
+            }
         }
     }
 
@@ -164,14 +218,14 @@ class CasterBackgroundProcessor : VideoProcessor {
     }
 
     /**
-     * Libera el segmentador de ML Kit y todos los buffers temporales.
+     * Libera el segmentador de ML Kit, planos cacheados, buffers temporales y bitmap propio.
      * Conserva el [sink] y el modo seleccionado para que reanudar la cámara funcione sin reconectar.
      */
     fun release() {
         maskGeneration.incrementAndGet()
         latestMask = null
         closeSegmenter()
-        clearScratchBuffers()
+        clearScratchBuffers(recycleCustomBitmap = true)
     }
 
     override fun onFrameCaptured(frame: VideoFrame) {
@@ -216,37 +270,37 @@ class CasterBackgroundProcessor : VideoProcessor {
                 copyPlane(i420.dataU, i420.strideU, chromaW, chromaH, srcU)
                 copyPlane(i420.dataV, i420.strideV, chromaW, chromaH, srcV)
 
-                var useComposed = false
-                if (activeMode != CasterBackgroundMode.NONE) {
-                    submitInferenceIfIdle(width, height, rotation)
+                if (activeMode.usesCachedBackground) {
+                    val hasReadyBackground = ensureCachedBackgroundLocked(
+                        targetMode = activeMode,
+                        targetW = targetW,
+                        targetH = targetH,
+                    )
+                    if (hasReadyBackground) {
+                        submitInferenceIfIdle(width, height, rotation)
+                    }
+
+                    ensureFinalBuffers(targetW, targetH)
+                    transformPlane(srcY, width, height, finalY, targetW, targetH, rotation, uxMapY, uyMapY)
+                    transformPlane(srcU, chromaW, chromaH, finalU, finalCW, finalCH, rotation, uxMapC, uyMapC)
+                    transformPlane(srcV, chromaW, chromaH, finalV, finalCW, finalCH, rotation, uxMapC, uyMapC)
 
                     val mask = latestMask
-                    if (mask != null && mask.rotation == rotation && mask.generation == maskGeneration.get()) {
-                        when (activeMode) {
-                            CasterBackgroundMode.CHROMA_GREEN -> {
-                                composeChromaGreen(width, height, rotation, mask)
-                                useComposed = true
-                            }
-
-                            CasterBackgroundMode.BLUR -> {
-                                composeBlurredBackground(width, height, rotation, mask)
-                                useComposed = true
-                            }
-
-                            CasterBackgroundMode.NONE -> Unit
-                        }
+                    if (
+                        hasReadyBackground &&
+                        mask != null &&
+                        mask.rotation == rotation &&
+                        mask.generation == maskGeneration.get()
+                    ) {
+                        composeCachedBackgroundUpright(
+                            rawW = width,
+                            rawH = height,
+                            targetW = targetW,
+                            targetH = targetH,
+                            rotation = rotation,
+                            mask = mask,
+                        )
                     }
-                }
-
-                val planeY = if (useComposed) outY else srcY
-                val planeU = if (useComposed) outU else srcU
-                val planeV = if (useComposed) outV else srcV
-
-                if (needsFormatTransform) {
-                    ensureFinalBuffers(targetW, targetH)
-                    transformPlane(planeY, width, height, finalY, targetW, targetH, rotation, uxMapY, uyMapY)
-                    transformPlane(planeU, chromaW, chromaH, finalU, finalCW, finalCH, rotation, uxMapC, uyMapC)
-                    transformPlane(planeV, chromaW, chromaH, finalV, finalCW, finalCH, rotation, uxMapC, uyMapC)
 
                     val outBuffer = JavaI420Buffer.allocate(targetW, targetH)
                     writePlane(finalY, targetW, targetH, outBuffer.dataY, outBuffer.strideY)
@@ -254,17 +308,57 @@ class CasterBackgroundProcessor : VideoProcessor {
                     writePlane(finalV, finalCW, finalCH, outBuffer.dataV, outBuffer.strideV)
 
                     outFrame = VideoFrame(outBuffer, 0, frame.timestampNs)
-                } else if (useComposed) {
-                    val outBuffer = JavaI420Buffer.allocate(width, height)
-                    writePlane(outY, width, height, outBuffer.dataY, outBuffer.strideY)
-                    writePlane(outU, chromaW, chromaH, outBuffer.dataU, outBuffer.strideU)
-                    writePlane(outV, chromaW, chromaH, outBuffer.dataV, outBuffer.strideV)
-
-                    outFrame = VideoFrame(outBuffer, frame.rotation, frame.timestampNs)
                 } else {
-                    // Sin máscara lista y geometría coincidente: pasar el frame original sin congelar.
-                    activeSink.onFrame(frame)
-                    return
+                    var useComposed = false
+                    if (activeMode != CasterBackgroundMode.NONE) {
+                        submitInferenceIfIdle(width, height, rotation)
+
+                        val mask = latestMask
+                        if (mask != null && mask.rotation == rotation && mask.generation == maskGeneration.get()) {
+                            when (activeMode) {
+                                CasterBackgroundMode.CHROMA_GREEN -> {
+                                    composeChromaGreen(width, height, rotation, mask)
+                                    useComposed = true
+                                }
+
+                                CasterBackgroundMode.BLUR -> {
+                                    composeBlurredBackground(width, height, rotation, mask)
+                                    useComposed = true
+                                }
+
+                                else -> Unit
+                            }
+                        }
+                    }
+
+                    val planeY = if (useComposed) outY else srcY
+                    val planeU = if (useComposed) outU else srcU
+                    val planeV = if (useComposed) outV else srcV
+
+                    if (needsFormatTransform) {
+                        ensureFinalBuffers(targetW, targetH)
+                        transformPlane(planeY, width, height, finalY, targetW, targetH, rotation, uxMapY, uyMapY)
+                        transformPlane(planeU, chromaW, chromaH, finalU, finalCW, finalCH, rotation, uxMapC, uyMapC)
+                        transformPlane(planeV, chromaW, chromaH, finalV, finalCW, finalCH, rotation, uxMapC, uyMapC)
+
+                        val outBuffer = JavaI420Buffer.allocate(targetW, targetH)
+                        writePlane(finalY, targetW, targetH, outBuffer.dataY, outBuffer.strideY)
+                        writePlane(finalU, finalCW, finalCH, outBuffer.dataU, outBuffer.strideU)
+                        writePlane(finalV, finalCW, finalCH, outBuffer.dataV, outBuffer.strideV)
+
+                        outFrame = VideoFrame(outBuffer, 0, frame.timestampNs)
+                    } else if (useComposed) {
+                        val outBuffer = JavaI420Buffer.allocate(width, height)
+                        writePlane(outY, width, height, outBuffer.dataY, outBuffer.strideY)
+                        writePlane(outU, chromaW, chromaH, outBuffer.dataU, outBuffer.strideU)
+                        writePlane(outV, chromaW, chromaH, outBuffer.dataV, outBuffer.strideV)
+
+                        outFrame = VideoFrame(outBuffer, frame.rotation, frame.timestampNs)
+                    } else {
+                        // Sin máscara lista y geometría coincidente: pasar el frame original sin congelar.
+                        activeSink.onFrame(frame)
+                        return
+                    }
                 }
             }
 
@@ -498,6 +592,390 @@ class CasterBackgroundProcessor : VideoProcessor {
     }
 
     /**
+     * Compone en vivo `finalY/U/V` (ya orientado en `targetW × targetH`, `rotation = 0`)
+     * contra el fondo I420 cacheado (`cachedBgY/U/V`) usando la máscara vertical de ML Kit.
+     * Cero asignaciones por frame.
+     */
+    private fun composeCachedBackgroundUpright(
+        rawW: Int,
+        rawH: Int,
+        targetW: Int,
+        targetH: Int,
+        rotation: Int,
+        mask: MaskSnapshot,
+    ) {
+        val isQuarter = rotation == 90 || rotation == 270
+        val upW = if (isQuarter) rawH else rawW
+        val upH = if (isQuarter) rawW else rawH
+
+        val srcAspect = upW.toFloat() / upH.toFloat()
+        val dstAspect = targetW.toFloat() / targetH.toFloat()
+        val cropW: Float
+        val cropH: Float
+        if (srcAspect > dstAspect) {
+            cropH = upH.toFloat()
+            cropW = cropH * dstAspect
+        } else {
+            cropW = upW.toFloat()
+            cropH = cropW / dstAspect
+        }
+        val cropX0 = (upW - cropW) * 0.5f
+        val cropY0 = (upH - cropH) * 0.5f
+        val upWDenom = (upW - 1).coerceAtLeast(1)
+        val upHDenom = (upH - 1).coerceAtLeast(1)
+
+        for (ox in 0 until targetW) {
+            val ux = cropX0 + ((ox + 0.5f) / targetW) * cropW - 0.5f
+            maskNormX[ox] = (ux / upWDenom).coerceIn(0f, 1f)
+        }
+        for (oy in 0 until targetH) {
+            val uy = cropY0 + ((oy + 0.5f) / targetH) * cropH - 0.5f
+            maskNormY[oy] = (uy / upHDenom).coerceIn(0f, 1f)
+        }
+
+        val cropX0Norm = cropX0 / upW
+        val cropWNorm = cropW / upW
+        val cropY0Norm = cropY0 / upH
+        val cropHNorm = cropH / upH
+        for (cx in 0 until finalCW) {
+            maskNormCX[cx] = (cropX0Norm + ((cx + 0.5f) / finalCW) * cropWNorm).coerceIn(0f, 1f)
+        }
+        for (cy in 0 until finalCH) {
+            maskNormCY[cy] = (cropY0Norm + ((cy + 0.5f) / finalCH) * cropHNorm).coerceIn(0f, 1f)
+        }
+
+        val mw = mask.width
+        val mh = mask.height
+        val alphaData = mask.alpha256
+
+        // Plano Y (resolución completa)
+        var rowOffset = 0
+        for (oy in 0 until targetH) {
+            val my = maskNormY[oy]
+            for (ox in 0 until targetW) {
+                val alpha = sampleUprightMaskAlpha256(alphaData, mw, mh, maskNormX[ox], my)
+                val idx = rowOffset + ox
+                when {
+                    alpha <= 0 -> finalY[idx] = cachedBgY[idx]
+                    alpha >= 256 -> Unit
+                    else -> {
+                        val fg = finalY[idx].toInt() and 0xFF
+                        val bg = cachedBgY[idx].toInt() and 0xFF
+                        finalY[idx] = ((fg * alpha + bg * (256 - alpha)) shr 8).toByte()
+                    }
+                }
+            }
+            rowOffset += targetW
+        }
+
+        // Planos U y V (mitad de resolución)
+        var cRowOffset = 0
+        for (cy in 0 until finalCH) {
+            val my = maskNormCY[cy]
+            for (cx in 0 until finalCW) {
+                val alpha = sampleUprightMaskAlpha256(alphaData, mw, mh, maskNormCX[cx], my)
+                val idx = cRowOffset + cx
+                when {
+                    alpha <= 0 -> {
+                        finalU[idx] = cachedBgU[idx]
+                        finalV[idx] = cachedBgV[idx]
+                    }
+
+                    alpha >= 256 -> Unit
+                    else -> {
+                        val inv = 256 - alpha
+                        val fgU = finalU[idx].toInt() and 0xFF
+                        val bgU = cachedBgU[idx].toInt() and 0xFF
+                        finalU[idx] = ((fgU * alpha + bgU * inv) shr 8).toByte()
+                        val fgV = finalV[idx].toInt() and 0xFF
+                        val bgV = cachedBgV[idx].toInt() and 0xFF
+                        finalV[idx] = ((fgV * alpha + bgV * inv) shr 8).toByte()
+                    }
+                }
+            }
+            cRowOffset += finalCW
+        }
+    }
+
+    private fun ensureCachedBackgroundLocked(
+        targetMode: CasterBackgroundMode,
+        targetW: Int,
+        targetH: Int,
+    ): Boolean {
+        val targetVersion = if (targetMode == CasterBackgroundMode.CUSTOM_IMAGE) customBgVersion else -1
+        if (
+            cachedBgMode == targetMode &&
+            cachedBgW == targetW &&
+            cachedBgH == targetH &&
+            cachedBgCustomVersion == targetVersion &&
+            cachedBgY.isNotEmpty()
+        ) {
+            return true
+        }
+
+        val cw = (targetW + 1) / 2
+        val ch = (targetH + 1) / 2
+        val ySize = targetW * targetH
+        val cSize = cw * ch
+
+        val yPlane = if (cachedBgY.size == ySize) cachedBgY else ByteArray(ySize)
+        val uPlane = if (cachedBgU.size == cSize) cachedBgU else ByteArray(cSize)
+        val vPlane = if (cachedBgV.size == cSize) cachedBgV else ByteArray(cSize)
+
+        val generated = when (targetMode) {
+            CasterBackgroundMode.STUDIO_DARK -> {
+                generateStudioDarkPlanes(yPlane, uPlane, vPlane, targetW, targetH, cw, ch)
+                true
+            }
+
+            CasterBackgroundMode.STUDIO_NEON -> {
+                generateStudioNeonPlanes(yPlane, uPlane, vPlane, targetW, targetH, cw, ch)
+                true
+            }
+
+            CasterBackgroundMode.CUSTOM_IMAGE -> {
+                val srcBitmap = customSourceBitmap
+                if (srcBitmap == null || srcBitmap.isRecycled) {
+                    false
+                } else {
+                    generateCustomImagePlanes(srcBitmap, yPlane, uPlane, vPlane, targetW, targetH, cw, ch)
+                }
+            }
+
+            else -> false
+        }
+
+        if (!generated) {
+            invalidateCachedBackgroundLocked()
+            return false
+        }
+
+        cachedBgMode = targetMode
+        cachedBgW = targetW
+        cachedBgH = targetH
+        cachedBgCW = cw
+        cachedBgCH = ch
+        cachedBgCustomVersion = targetVersion
+        cachedBgY = yPlane
+        cachedBgU = uPlane
+        cachedBgV = vPlane
+        return true
+    }
+
+    private fun generateStudioDarkPlanes(
+        yPlane: ByteArray,
+        uPlane: ByteArray,
+        vPlane: ByteArray,
+        width: Int,
+        height: Int,
+        cw: Int,
+        ch: Int,
+    ) {
+        val invW = 1f / width
+        val invH = 1f / height
+        var rowOffset = 0
+        for (y in 0 until height) {
+            val ny = (y + 0.5f) * invH
+            val dy = (ny - 0.40f) * 1.35f
+            val dy2 = dy * dy
+            val vy = ny - 0.5f
+            val vy2 = vy * vy
+            val baseBand = (1f - abs(ny - 0.46f) * 1.35f).coerceIn(0f, 1f)
+            val isEvenRow = (y and 1) == 0
+            val cRowOffset = (y shr 1) * cw
+
+            for (x in 0 until width) {
+                val nx = (x + 0.5f) * invW
+                val dx = (nx - 0.50f) * 1.15f
+                val spotRaw = (1f - (dx * dx + dy2) / 0.68f).coerceAtLeast(0f)
+                val spot = spotRaw * spotRaw
+                val vx = nx - 0.5f
+                val vig = (1f - (vx * vx + vy2) * 1.45f).coerceIn(0.45f, 1f)
+
+                val r = ((10f + 10f * baseBand + 26f * spot) * vig).toInt().coerceIn(0, 255)
+                val g = ((14f + 15f * baseBand + 36f * spot) * vig).toInt().coerceIn(0, 255)
+                val b = ((21f + 22f * baseBand + 50f * spot) * vig).toInt().coerceIn(0, 255)
+
+                yPlane[rowOffset + x] = rgbToY(r, g, b)
+                if (isEvenRow && (x and 1) == 0) {
+                    val cx = x shr 1
+                    if (cx < cw && (y shr 1) < ch) {
+                        val cIdx = cRowOffset + cx
+                        uPlane[cIdx] = rgbToU(r, g, b)
+                        vPlane[cIdx] = rgbToV(r, g, b)
+                    }
+                }
+            }
+            rowOffset += width
+        }
+    }
+
+    private fun generateStudioNeonPlanes(
+        yPlane: ByteArray,
+        uPlane: ByteArray,
+        vPlane: ByteArray,
+        width: Int,
+        height: Int,
+        cw: Int,
+        ch: Int,
+    ) {
+        val invW = 1f / width
+        val invH = 1f / height
+        var rowOffset = 0
+        for (y in 0 until height) {
+            val ny = (y + 0.5f) * invH
+            val cyDy = (ny - 0.30f) * 1.2f
+            val cyDy2 = cyDy * cyDy
+            val puDy = (ny - 0.28f) * 1.2f
+            val puDy2 = puDy * puDy
+            val blDy = (ny - 0.92f) * 1.25f
+            val blDy2 = blDy * blDy
+            val horizonRaw = (1f - abs(ny - 0.72f) / 0.08f).coerceAtLeast(0f)
+            val horizon = horizonRaw * horizonRaw * 0.24f
+            val vy = ny - 0.5f
+            val vy2 = vy * vy
+            val isEvenRow = (y and 1) == 0
+            val cRowOffset = (y shr 1) * cw
+
+            for (x in 0 until width) {
+                val nx = (x + 0.5f) * invW
+                val cyDx = nx - 0.10f
+                val cyRaw = (1f - (cyDx * cyDx + cyDy2) / 0.58f).coerceAtLeast(0f)
+                val cyanGlow = cyRaw * cyRaw
+
+                val puDx = nx - 0.90f
+                val puRaw = (1f - (puDx * puDx + puDy2) / 0.58f).coerceAtLeast(0f)
+                val purpleGlow = puRaw * puRaw
+
+                val blDx = (nx - 0.50f) * 0.85f
+                val blRaw = (1f - (blDx * blDx + blDy2) / 0.66f).coerceAtLeast(0f)
+                val blueGlow = blRaw * blRaw
+
+                val vx = nx - 0.5f
+                val vig = (1f - (vx * vx + vy2) * 0.85f).coerceIn(0.62f, 1f)
+
+                val r = ((7f + 88f * purpleGlow + 24f * blueGlow + 8f * horizon) * vig)
+                    .toInt().coerceIn(0, 255)
+                val g = ((10f + 118f * cyanGlow + 40f * purpleGlow + 52f * blueGlow + 42f * horizon) * vig)
+                    .toInt().coerceIn(0, 255)
+                val b = ((18f + 140f * cyanGlow + 136f * purpleGlow + 108f * blueGlow + 56f * horizon) * vig)
+                    .toInt().coerceIn(0, 255)
+
+                yPlane[rowOffset + x] = rgbToY(r, g, b)
+                if (isEvenRow && (x and 1) == 0) {
+                    val cx = x shr 1
+                    if (cx < cw && (y shr 1) < ch) {
+                        val cIdx = cRowOffset + cx
+                        uPlane[cIdx] = rgbToU(r, g, b)
+                        vPlane[cIdx] = rgbToV(r, g, b)
+                    }
+                }
+            }
+            rowOffset += width
+        }
+    }
+
+    private fun generateCustomImagePlanes(
+        source: Bitmap,
+        yPlane: ByteArray,
+        uPlane: ByteArray,
+        vPlane: ByteArray,
+        width: Int,
+        height: Int,
+        cw: Int,
+        ch: Int,
+    ): Boolean {
+        var scaled: Bitmap? = null
+        return try {
+            val srcW = source.width
+            val srcH = source.height
+            if (srcW < 2 || srcH < 2) return false
+
+            val srcAspect = srcW.toFloat() / srcH.toFloat()
+            val dstAspect = width.toFloat() / height.toFloat()
+            val srcRect = if (srcAspect > dstAspect) {
+                val cropW = (srcH * dstAspect).toInt().coerceIn(1, srcW)
+                val left = (srcW - cropW) / 2
+                Rect(left, 0, left + cropW, srcH)
+            } else {
+                val cropH = (srcW / dstAspect).toInt().coerceIn(1, srcH)
+                val top = (srcH - cropH) / 2
+                Rect(0, top, srcW, top + cropH)
+            }
+
+            val targetBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            scaled = targetBitmap
+            val canvas = Canvas(targetBitmap)
+            canvas.drawBitmap(source, srcRect, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
+
+            val argb = IntArray(width * height)
+            targetBitmap.getPixels(argb, 0, width, 0, 0, width, height)
+
+            for (i in argb.indices) {
+                val pixel = argb[i]
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                yPlane[i] = rgbToY(r, g, b)
+            }
+
+            var cIdx = 0
+            for (cy in 0 until ch) {
+                val y0 = (cy shl 1).coerceAtMost(height - 1)
+                val y1 = (y0 + 1).coerceAtMost(height - 1)
+                val row0 = y0 * width
+                val row1 = y1 * width
+                for (cx in 0 until cw) {
+                    val x0 = (cx shl 1).coerceAtMost(width - 1)
+                    val x1 = (x0 + 1).coerceAtMost(width - 1)
+                    val p00 = argb[row0 + x0]
+                    val p01 = argb[row0 + x1]
+                    val p10 = argb[row1 + x0]
+                    val p11 = argb[row1 + x1]
+                    val r = (((p00 shr 16) and 0xFF) + ((p01 shr 16) and 0xFF) +
+                        ((p10 shr 16) and 0xFF) + ((p11 shr 16) and 0xFF)) shr 2
+                    val g = (((p00 shr 8) and 0xFF) + ((p01 shr 8) and 0xFF) +
+                        ((p10 shr 8) and 0xFF) + ((p11 shr 8) and 0xFF)) shr 2
+                    val b = ((p00 and 0xFF) + (p01 and 0xFF) +
+                        (p10 and 0xFF) + (p11 and 0xFF)) shr 2
+                    uPlane[cIdx] = rgbToU(r, g, b)
+                    vPlane[cIdx] = rgbToV(r, g, b)
+                    cIdx++
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            scaled?.recycle()
+        }
+    }
+
+    private fun rgbToY(r: Int, g: Int, b: Int): Byte {
+        return (((66 * r + 129 * g + 25 * b + 128) shr 8) + 16).coerceIn(16, 235).toByte()
+    }
+
+    private fun rgbToU(r: Int, g: Int, b: Int): Byte {
+        return (((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128).coerceIn(16, 240).toByte()
+    }
+
+    private fun rgbToV(r: Int, g: Int, b: Int): Byte {
+        return (((112 * r - 94 * g - 18 * b + 128) shr 8) + 128).coerceIn(16, 240).toByte()
+    }
+
+    private fun invalidateCachedBackgroundLocked() {
+        cachedBgMode = null
+        cachedBgW = 0
+        cachedBgH = 0
+        cachedBgCW = 0
+        cachedBgCH = 0
+        cachedBgCustomVersion = -1
+        cachedBgY = ByteArray(0)
+        cachedBgU = ByteArray(0)
+        cachedBgV = ByteArray(0)
+    }
+
+    /**
      * Mapea coordenadas normalizadas del buffer sin rotar (sx, sy) a coordenadas de la máscara
      * vertical generada por ML Kit tras aplicar [rotation] en sentido horario.
      */
@@ -532,7 +1010,16 @@ class CasterBackgroundProcessor : VideoProcessor {
                 my = sy
             }
         }
+        return sampleUprightMaskAlpha256(alphaData, maskW, maskH, mx, my)
+    }
 
+    private fun sampleUprightMaskAlpha256(
+        alphaData: IntArray,
+        maskW: Int,
+        maskH: Int,
+        mx: Float,
+        my: Float,
+    ): Int {
         val fx = (mx * (maskW - 1)).coerceIn(0f, (maskW - 1).toFloat())
         val fy = (my * (maskH - 1)).coerceIn(0f, (maskH - 1).toFloat())
         val x0 = fx.toInt()
@@ -694,6 +1181,10 @@ class CasterBackgroundProcessor : VideoProcessor {
         uyMapY = IntArray(targetH)
         uxMapC = IntArray(finalCW)
         uyMapC = IntArray(finalCH)
+        maskNormX = FloatArray(targetW)
+        maskNormY = FloatArray(targetH)
+        maskNormCX = FloatArray(finalCW)
+        maskNormCY = FloatArray(finalCH)
     }
 
     /**
@@ -878,7 +1369,7 @@ class CasterBackgroundProcessor : VideoProcessor {
         }
     }
 
-    private fun clearScratchBuffers() {
+    private fun clearScratchBuffers(recycleCustomBitmap: Boolean) {
         synchronized(bufferLock) {
             frameW = 0
             frameH = 0
@@ -901,6 +1392,18 @@ class CasterBackgroundProcessor : VideoProcessor {
             uyMapY = IntArray(0)
             uxMapC = IntArray(0)
             uyMapC = IntArray(0)
+            maskNormX = FloatArray(0)
+            maskNormY = FloatArray(0)
+            maskNormCX = FloatArray(0)
+            maskNormCY = FloatArray(0)
+            invalidateCachedBackgroundLocked()
+            if (recycleCustomBitmap) {
+                val bitmap = customSourceBitmap
+                customSourceBitmap = null
+                if (bitmap != null && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
+            }
             inferW = 0
             inferH = 0
             nv21Buffer = ByteArray(0)

@@ -41,6 +41,12 @@
     <string name="bg_mode_normal">Normal</string>
     <string name="bg_mode_chroma">Croma OBS</string>
     <string name="bg_mode_blur">Blur</string>
+    <string name="bg_mode_studio_dark">Estudio Oscuro</string>
+    <string name="bg_mode_studio_neon">Estudio Neón</string>
+    <string name="bg_mode_custom">Fondo propio</string>
+    <string name="btn_change_bg_image">Cambiar imagen</string>
+    <string name="settings_mini_cam">Mini cámara en cabina</string>
+    <string name="settings_mini_cam_desc">Muestra tu cámara en la esquina superior derecha.</string>
     <string name="label_camera_format">Formato de cámara</string>
     <string name="format_16_9">16:9</string>
     <string name="format_9_16">9:16</string>
@@ -116,6 +122,7 @@
     <string name="error_booth_permission_denied">El sistema denegó acceso a cámara o micrófono para iniciar la cabina.</string>
     <string name="error_broadcast_failed">No se pudo iniciar la transmisión. Revisa tu conexión e inténtalo con un código nuevo.</string>
     <string name="error_booth_failed">No se pudo conectar a la cabina. Revisa tu conexión y que el código permita publicar este modo.</string>
+    <string name="error_custom_bg_load">No se pudo cargar la imagen seleccionada.</string>
 
     <string name="notif_channel_name">Transmisión TKP Cast</string>
     <string name="notif_channel_desc">Mantiene activa la transmisión o cabina hacia TKP Live y permite detenerla.</string>

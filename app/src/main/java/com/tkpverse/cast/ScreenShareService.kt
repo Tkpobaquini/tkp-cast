@@ -9,11 +9,15 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
@@ -57,6 +61,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -104,6 +109,14 @@ class ScreenShareService : Service() {
 
     @Volatile
     private var currentAudioOutputPreference: CastAudioOutputPreference = CastAudioOutputPreference.SPEAKER
+
+    @Volatile
+    private var miniCameraEnabled: Boolean = false
+
+    @Volatile
+    private var customBackgroundUri: Uri? = null
+
+    private var customBgLoadJob: Job? = null
 
     @Volatile
     private var smoothedMicLevel: Float = 0f
@@ -191,6 +204,18 @@ class ScreenShareService : Service() {
             ACTION_SET_BACKGROUND_MODE -> {
                 val bgMode = CasterBackgroundMode.fromId(intent.getStringExtra(EXTRA_BACKGROUND_MODE))
                 handleSetBackgroundMode(bgMode)
+                START_NOT_STICKY
+            }
+
+            ACTION_SET_CUSTOM_BACKGROUND -> {
+                val rawUri = intent.getStringExtra(EXTRA_CUSTOM_BG_URI)
+                handleSetCustomBackground(rawUri)
+                START_NOT_STICKY
+            }
+
+            ACTION_SET_MINI_CAMERA -> {
+                val enabled = intent.getBooleanExtra(EXTRA_MINI_CAMERA, false)
+                handleSetMiniCamera(enabled)
                 START_NOT_STICKY
             }
 
@@ -297,7 +322,13 @@ class ScreenShareService : Service() {
         noiseSuppressionEnabled = true
         currentCameraFormat = CasterCameraFormat.LANDSCAPE_16_9
         currentAudioOutputPreference = CastAudioOutputPreference.SPEAKER
+        customBgLoadJob?.cancel()
+        customBgLoadJob = null
+        customBackgroundUri = null
+        miniCameraEnabled = false
         CastSessionStore.setBackgroundMode(CasterBackgroundMode.NONE)
+        CastSessionStore.setCustomBackgroundUri(null)
+        CastSessionStore.setMiniCameraEnabled(false)
         CastSessionStore.setCameraFormat(CasterCameraFormat.LANDSCAPE_16_9)
         CastSessionStore.setNoiseSuppressionEnabled(true)
         CastSessionStore.setAudioOutputPreference(CastAudioOutputPreference.SPEAKER)
@@ -657,6 +688,8 @@ class ScreenShareService : Service() {
                     isCameraEnabled = isCameraEnabled,
                     isFrontCamera = isFrontCamera,
                     backgroundMode = CastSessionStore.backgroundMode.value,
+                    hasCustomBackground = customBackgroundUri != null,
+                    miniCameraEnabled = miniCameraEnabled,
                     cameraFormat = currentCameraFormat,
                     noiseSuppressionEnabled = noiseSuppressionEnabled,
                     audioOutputPreference = currentAudioOutputPreference,
@@ -722,11 +755,18 @@ class ScreenShareService : Service() {
             cameraPublication = pub
 
             if (nextEnabled) {
-                casterBackgroundProcessor?.setBackgroundMode(CastSessionStore.backgroundMode.value)
+                val activeBgMode = CastSessionStore.backgroundMode.value
+                val savedUri = customBackgroundUri
+                casterBackgroundProcessor?.setBackgroundMode(activeBgMode)
                 casterBackgroundProcessor?.setCameraFormat(currentCameraFormat)
                 cameraTrack?.startCapture()
                 pub?.muted = false
+                if (activeBgMode == CasterBackgroundMode.CUSTOM_IMAGE && savedUri != null) {
+                    reloadCustomBackgroundIfNeeded(savedUri)
+                }
             } else {
+                customBgLoadJob?.cancel()
+                customBgLoadJob = null
                 pub?.muted = true
                 cameraTrack?.stopCapture()
                 casterBackgroundProcessor?.release()
@@ -753,8 +793,108 @@ class ScreenShareService : Service() {
 
     private fun handleSetBackgroundMode(bgMode: CasterBackgroundMode) {
         if (!activeMode.usesCamera || stopping.get()) return
+        if (bgMode == CasterBackgroundMode.CUSTOM_IMAGE && customBackgroundUri == null) {
+            return
+        }
         CastSessionStore.setBackgroundMode(bgMode)
         casterBackgroundProcessor?.setBackgroundMode(bgMode)
+        publishBoothLiveStateIfActive()
+    }
+
+    private fun handleSetCustomBackground(rawUri: String?) {
+        if (!activeMode.usesCamera || stopping.get()) return
+        val trimmed = rawUri?.trim().orEmpty()
+        if (trimmed.isEmpty()) return
+        val uri = try {
+            Uri.parse(trimmed)
+        } catch (_: Exception) {
+            Toast.makeText(applicationContext, R.string.error_custom_bg_load, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        customBgLoadJob?.cancel()
+        customBgLoadJob = serviceScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                decodeCustomBackgroundBitmap(uri)
+            }
+            if (stopping.get() || !activeMode.usesCamera) {
+                if (decoded != null && !decoded.isRecycled) {
+                    decoded.recycle()
+                }
+                return@launch
+            }
+            if (decoded == null) {
+                if (CastSessionStore.backgroundMode.value == CasterBackgroundMode.CUSTOM_IMAGE &&
+                    customBackgroundUri == null
+                ) {
+                    CastSessionStore.setBackgroundMode(CasterBackgroundMode.NONE)
+                    casterBackgroundProcessor?.setBackgroundMode(CasterBackgroundMode.NONE)
+                }
+                Toast.makeText(applicationContext, R.string.error_custom_bg_load, Toast.LENGTH_SHORT).show()
+                publishBoothLiveStateIfActive()
+                return@launch
+            }
+
+            customBackgroundUri = uri
+            CastSessionStore.setCustomBackgroundUri(uri)
+            casterBackgroundProcessor?.setCustomBackgroundBitmap(decoded)
+            CastSessionStore.setBackgroundMode(CasterBackgroundMode.CUSTOM_IMAGE)
+            casterBackgroundProcessor?.setBackgroundMode(CasterBackgroundMode.CUSTOM_IMAGE)
+            publishBoothLiveStateIfActive()
+        }
+    }
+
+    private fun reloadCustomBackgroundIfNeeded(uri: Uri) {
+        customBgLoadJob?.cancel()
+        customBgLoadJob = serviceScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                decodeCustomBackgroundBitmap(uri)
+            }
+            if (stopping.get() || !activeMode.usesCamera || !isCameraEnabled) {
+                if (decoded != null && !decoded.isRecycled) {
+                    decoded.recycle()
+                }
+                return@launch
+            }
+            if (decoded != null) {
+                casterBackgroundProcessor?.setCustomBackgroundBitmap(decoded)
+            } else {
+                customBackgroundUri = null
+                CastSessionStore.setCustomBackgroundUri(null)
+                CastSessionStore.setBackgroundMode(CasterBackgroundMode.NONE)
+                casterBackgroundProcessor?.setBackgroundMode(CasterBackgroundMode.NONE)
+                Toast.makeText(applicationContext, R.string.error_custom_bg_load, Toast.LENGTH_SHORT).show()
+                publishBoothLiveStateIfActive()
+            }
+        }
+    }
+
+    private fun decodeCustomBackgroundBitmap(uri: Uri): Bitmap? {
+        return try {
+            val source = ImageDecoder.createSource(contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                val w = info.size.width
+                val h = info.size.height
+                val largest = max(w, h)
+                if (largest > MAX_CUSTOM_BG_SIDE) {
+                    val scale = MAX_CUSTOM_BG_SIDE.toFloat() / largest.toFloat()
+                    decoder.setTargetSize(
+                        (w * scale).toInt().coerceAtLeast(2),
+                        (h * scale).toInt().coerceAtLeast(2),
+                    )
+                }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun handleSetMiniCamera(enabled: Boolean) {
+        if (!activeMode.usesCamera || stopping.get()) return
+        miniCameraEnabled = enabled
+        CastSessionStore.setMiniCameraEnabled(enabled)
         publishBoothLiveStateIfActive()
     }
 
@@ -880,6 +1020,8 @@ class ScreenShareService : Service() {
                     isCameraEnabled = isCameraEnabled,
                     isFrontCamera = isFrontCamera,
                     backgroundMode = CastSessionStore.backgroundMode.value,
+                    hasCustomBackground = customBackgroundUri != null,
+                    miniCameraEnabled = miniCameraEnabled,
                     cameraFormat = currentCameraFormat,
                     noiseSuppressionEnabled = noiseSuppressionEnabled,
                     audioOutputPreference = currentAudioOutputPreference,
@@ -904,6 +1046,10 @@ class ScreenShareService : Service() {
         eventCollectorJob = null
         startJob?.cancel()
         startJob = null
+        customBgLoadJob?.cancel()
+        customBgLoadJob = null
+        customBackgroundUri = null
+        miniCameraEnabled = false
 
         val activeRoom = room
         val activeScreenTrack = screencastTrack
@@ -1214,6 +1360,8 @@ class ScreenShareService : Service() {
         const val ACTION_TOGGLE_CAMERA = "com.tkpverse.cast.action.TOGGLE_CAMERA"
         const val ACTION_SWITCH_CAMERA = "com.tkpverse.cast.action.SWITCH_CAMERA"
         const val ACTION_SET_BACKGROUND_MODE = "com.tkpverse.cast.action.SET_BACKGROUND_MODE"
+        const val ACTION_SET_CUSTOM_BACKGROUND = "com.tkpverse.cast.action.SET_CUSTOM_BACKGROUND"
+        const val ACTION_SET_MINI_CAMERA = "com.tkpverse.cast.action.SET_MINI_CAMERA"
         const val ACTION_SET_CAMERA_FORMAT = "com.tkpverse.cast.action.SET_CAMERA_FORMAT"
         const val ACTION_SET_NOISE_SUPPRESSION = "com.tkpverse.cast.action.SET_NOISE_SUPPRESSION"
         const val ACTION_SET_AUDIO_OUTPUT = "com.tkpverse.cast.action.SET_AUDIO_OUTPUT"
@@ -1224,6 +1372,8 @@ class ScreenShareService : Service() {
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_VOLUME = "extra_volume"
         const val EXTRA_BACKGROUND_MODE = "extra_background_mode"
+        const val EXTRA_CUSTOM_BG_URI = "extra_custom_bg_uri"
+        const val EXTRA_MINI_CAMERA = "extra_mini_camera"
         const val EXTRA_CAMERA_FORMAT = "extra_camera_format"
         const val EXTRA_NOISE_SUPPRESSION = "extra_noise_suppression"
         const val EXTRA_AUDIO_OUTPUT = "extra_audio_output"
@@ -1246,6 +1396,7 @@ class ScreenShareService : Service() {
         private const val CASTER_VIDEO_FPS = 30
         private const val CASTER_VIDEO_BITRATE_BPS = 1_400_000
         private const val CASTER_AUDIO_BITRATE_BPS = 64_000
+        private const val MAX_CUSTOM_BG_SIDE = 1280
 
         private const val MIC_LEVEL_THROTTLE_MS = 60L
         private const val MIC_SINK_FALLBACK_MS = 450L

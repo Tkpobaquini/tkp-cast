@@ -1,5 +1,6 @@
 package com.tkpverse.cast
 
+import android.net.Uri
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.RemoteVideoTrack
@@ -57,6 +58,8 @@ sealed interface CastUiState {
         val isCameraEnabled: Boolean = false,
         val isFrontCamera: Boolean = true,
         val backgroundMode: CasterBackgroundMode = CasterBackgroundMode.NONE,
+        val hasCustomBackground: Boolean = false,
+        val miniCameraEnabled: Boolean = false,
         val cameraFormat: CasterCameraFormat = CasterCameraFormat.LANDSCAPE_16_9,
         val noiseSuppressionEnabled: Boolean = true,
         val audioOutputPreference: CastAudioOutputPreference = CastAudioOutputPreference.SPEAKER,
@@ -92,6 +95,12 @@ object CastSessionStore {
 
     private val _backgroundMode = MutableStateFlow(CasterBackgroundMode.NONE)
     val backgroundMode: StateFlow<CasterBackgroundMode> = _backgroundMode.asStateFlow()
+
+    private val _customBackgroundUri = MutableStateFlow<Uri?>(null)
+    val customBackgroundUri: StateFlow<Uri?> = _customBackgroundUri.asStateFlow()
+
+    private val _miniCameraEnabled = MutableStateFlow(false)
+    val miniCameraEnabled: StateFlow<Boolean> = _miniCameraEnabled.asStateFlow()
 
     private val _cameraFormat = MutableStateFlow(CasterCameraFormat.LANDSCAPE_16_9)
     val cameraFormat: StateFlow<CasterCameraFormat> = _cameraFormat.asStateFlow()
@@ -145,6 +154,14 @@ object CastSessionStore {
         _backgroundMode.value = mode
     }
 
+    fun setCustomBackgroundUri(uri: Uri?) {
+        _customBackgroundUri.value = uri
+    }
+
+    fun setMiniCameraEnabled(enabled: Boolean) {
+        _miniCameraEnabled.value = enabled
+    }
+
     fun setCameraFormat(format: CasterCameraFormat) {
         _cameraFormat.value = format
     }
@@ -161,6 +178,8 @@ object CastSessionStore {
         _gameFeed.value = GameFeedState()
         _micMeter.value = MicMeterState()
         _backgroundMode.value = CasterBackgroundMode.NONE
+        _customBackgroundUri.value = null
+        _miniCameraEnabled.value = false
         _cameraFormat.value = CasterCameraFormat.LANDSCAPE_16_9
         _noiseSuppressionEnabled.value = true
         _audioOutputPreference.value = CastAudioOutputPreference.SPEAKER

@@ -13,9 +13,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.constraintlayout.widget.ConstraintSet
@@ -31,6 +35,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.tkpverse.cast.databinding.ActivityMainBinding
 import com.tkpverse.cast.databinding.DialogBoothSettingsBinding
+import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.RemoteVideoTrack
@@ -54,6 +59,9 @@ class MainActivity : AppCompatActivity() {
 
     private var initializedForRoom: Room? = null
     private var currentRenderedTrack: RemoteVideoTrack? = null
+    private var miniCamInitializedForRoom: Room? = null
+    private var currentMiniCamTrack: LocalVideoTrack? = null
+    private var miniCamRenderer: TextureViewRenderer? = null
     private var availableUpdate: UpdateInfo? = null
 
     private var settingsDialog: BottomSheetDialog? = null
@@ -116,6 +124,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         startCodeExchangeAndLaunch(mode)
+    }
+
+    private val pickVisualMediaLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        handlePickedCustomBackground(uri)
+    }
+
+    private val legacyImagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        handlePickedCustomBackground(uri)
     }
 
     private val mediaProjectionLauncher = registerForActivityResult(
@@ -193,11 +213,13 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         settingsDialog?.dismiss()
         detachGameVideoTrack()
+        releaseMiniCameraRenderer()
         super.onStop()
     }
 
     override fun onDestroy() {
         settingsDialog?.dismiss()
+        releaseMiniCameraRenderer()
         releaseVideoRenderer()
         super.onDestroy()
     }
@@ -506,6 +528,7 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     CastSessionStore.uiState.collect { state ->
                         renderState(state)
+                        syncMiniCamera()
                     }
                 }
                 launch {
@@ -521,6 +544,21 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     CastSessionStore.micMeter.collect { meter ->
                         renderMicMeter(meter)
+                    }
+                }
+                launch {
+                    CastSessionStore.localCameraTrack.collect {
+                        syncMiniCamera()
+                    }
+                }
+                launch {
+                    CastSessionStore.miniCameraEnabled.collect {
+                        syncMiniCamera()
+                    }
+                }
+                launch {
+                    CastSessionStore.cameraFormat.collect {
+                        syncMiniCamera()
                     }
                 }
             }
@@ -821,7 +859,7 @@ class MainActivity : AppCompatActivity() {
         sheetBinding.sheetCasterSection.visibility = if (showCasterOptions) View.VISIBLE else View.GONE
 
         var updatingFormat = false
-        var updatingBg = false
+        var updatingMiniCam = false
         var updatingNs = false
         var updatingOutput = false
 
@@ -904,6 +942,36 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
         }
 
+        fun syncBackgroundChips(bgMode: CasterBackgroundMode) {
+            sheetBinding.btnSheetBgNone.isChecked = bgMode == CasterBackgroundMode.NONE
+            sheetBinding.btnSheetBgChroma.isChecked = bgMode == CasterBackgroundMode.CHROMA_GREEN
+            sheetBinding.btnSheetBgBlur.isChecked = bgMode == CasterBackgroundMode.BLUR
+            sheetBinding.btnSheetBgStudioDark.isChecked = bgMode == CasterBackgroundMode.STUDIO_DARK
+            sheetBinding.btnSheetBgStudioNeon.isChecked = bgMode == CasterBackgroundMode.STUDIO_NEON
+            sheetBinding.btnSheetBgCustom.isChecked = bgMode == CasterBackgroundMode.CUSTOM_IMAGE
+            sheetBinding.btnChangeCustomBg.visibility =
+                if (bgMode == CasterBackgroundMode.CUSTOM_IMAGE) View.VISIBLE else View.GONE
+        }
+
+        fun onBackgroundModeChipClicked(targetMode: CasterBackgroundMode) {
+            if (targetMode == CasterBackgroundMode.CUSTOM_IMAGE &&
+                CastSessionStore.customBackgroundUri.value == null
+            ) {
+                // Mantiene marcado el modo actual hasta que el usuario elija una imagen válida.
+                syncBackgroundChips(CastSessionStore.backgroundMode.value)
+                launchCustomBackgroundPicker()
+                return
+            }
+
+            syncBackgroundChips(targetMode)
+            CastSessionStore.setBackgroundMode(targetMode)
+            val intent = Intent(this, ScreenShareService::class.java).apply {
+                action = ScreenShareService.ACTION_SET_BACKGROUND_MODE
+                putExtra(ScreenShareService.EXTRA_BACKGROUND_MODE, targetMode.id)
+            }
+            startService(intent)
+        }
+
         if (showCasterOptions) {
             sheetBinding.previewContainer.clipToOutline = true
             updatePreviewAspect(liveState.cameraFormat)
@@ -924,17 +992,34 @@ class MainActivity : AppCompatActivity() {
                 startService(intent)
             }
 
-            sheetBinding.sheetBackgroundToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
-                if (!isChecked || updatingBg) return@addOnButtonCheckedListener
-                val bgMode = when (checkedId) {
-                    R.id.btnSheetBgChroma -> CasterBackgroundMode.CHROMA_GREEN
-                    R.id.btnSheetBgBlur -> CasterBackgroundMode.BLUR
-                    else -> CasterBackgroundMode.NONE
-                }
-                CastSessionStore.setBackgroundMode(bgMode)
+            sheetBinding.btnSheetBgNone.setOnClickListener {
+                onBackgroundModeChipClicked(CasterBackgroundMode.NONE)
+            }
+            sheetBinding.btnSheetBgChroma.setOnClickListener {
+                onBackgroundModeChipClicked(CasterBackgroundMode.CHROMA_GREEN)
+            }
+            sheetBinding.btnSheetBgBlur.setOnClickListener {
+                onBackgroundModeChipClicked(CasterBackgroundMode.BLUR)
+            }
+            sheetBinding.btnSheetBgStudioDark.setOnClickListener {
+                onBackgroundModeChipClicked(CasterBackgroundMode.STUDIO_DARK)
+            }
+            sheetBinding.btnSheetBgStudioNeon.setOnClickListener {
+                onBackgroundModeChipClicked(CasterBackgroundMode.STUDIO_NEON)
+            }
+            sheetBinding.btnSheetBgCustom.setOnClickListener {
+                onBackgroundModeChipClicked(CasterBackgroundMode.CUSTOM_IMAGE)
+            }
+            sheetBinding.btnChangeCustomBg.setOnClickListener {
+                launchCustomBackgroundPicker()
+            }
+
+            sheetBinding.sheetMiniCamSwitch.setOnCheckedChangeListener { _, isChecked ->
+                if (updatingMiniCam) return@setOnCheckedChangeListener
+                CastSessionStore.setMiniCameraEnabled(isChecked)
                 val intent = Intent(this, ScreenShareService::class.java).apply {
-                    action = ScreenShareService.ACTION_SET_BACKGROUND_MODE
-                    putExtra(ScreenShareService.EXTRA_BACKGROUND_MODE, bgMode.id)
+                    action = ScreenShareService.ACTION_SET_MINI_CAMERA
+                    putExtra(ScreenShareService.EXTRA_MINI_CAMERA, isChecked)
                 }
                 startService(intent)
             }
@@ -999,15 +1084,11 @@ class MainActivity : AppCompatActivity() {
         )
         updatingFormat = false
 
-        updatingBg = true
-        sheetBinding.sheetBackgroundToggleGroup.check(
-            when (liveState.backgroundMode) {
-                CasterBackgroundMode.CHROMA_GREEN -> R.id.btnSheetBgChroma
-                CasterBackgroundMode.BLUR -> R.id.btnSheetBgBlur
-                CasterBackgroundMode.NONE -> R.id.btnSheetBgNone
-            },
-        )
-        updatingBg = false
+        syncBackgroundChips(CastSessionStore.backgroundMode.value)
+
+        updatingMiniCam = true
+        sheetBinding.sheetMiniCamSwitch.isChecked = CastSessionStore.miniCameraEnabled.value
+        updatingMiniCam = false
 
         updatingNs = true
         sheetBinding.sheetNoiseSuppressionSwitch.isChecked = liveState.noiseSuppressionEnabled
@@ -1077,15 +1158,15 @@ class MainActivity : AppCompatActivity() {
             }
             launch {
                 CastSessionStore.backgroundMode.collect { bg ->
-                    val targetId = when (bg) {
-                        CasterBackgroundMode.CHROMA_GREEN -> R.id.btnSheetBgChroma
-                        CasterBackgroundMode.BLUR -> R.id.btnSheetBgBlur
-                        CasterBackgroundMode.NONE -> R.id.btnSheetBgNone
-                    }
-                    if (sheetBinding.sheetBackgroundToggleGroup.checkedButtonId != targetId) {
-                        updatingBg = true
-                        sheetBinding.sheetBackgroundToggleGroup.check(targetId)
-                        updatingBg = false
+                    syncBackgroundChips(bg)
+                }
+            }
+            launch {
+                CastSessionStore.miniCameraEnabled.collect { enabled ->
+                    if (sheetBinding.sheetMiniCamSwitch.isChecked != enabled) {
+                        updatingMiniCam = true
+                        sheetBinding.sheetMiniCamSwitch.isChecked = enabled
+                        updatingMiniCam = false
                     }
                 }
             }
@@ -1153,8 +1234,38 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun launchCustomBackgroundPicker() {
+        try {
+            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)) {
+                pickVisualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            } else {
+                legacyImagePickerLauncher.launch("image/*")
+            }
+        } catch (_: Exception) {
+            try {
+                legacyImagePickerLauncher.launch("image/*")
+            } catch (_: Exception) {
+                Toast.makeText(this, R.string.error_custom_bg_load, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun handlePickedCustomBackground(uri: Uri?) {
+        if (uri == null) {
+            return
+        }
+        val intent = Intent(this, ScreenShareService::class.java).apply {
+            action = ScreenShareService.ACTION_SET_CUSTOM_BACKGROUND
+            putExtra(ScreenShareService.EXTRA_CUSTOM_BG_URI, uri.toString())
+        }
+        startService(intent)
+    }
+
     private fun syncRendererWithRoom(room: Room?) {
         if (room == null) {
+            releaseMiniCameraRenderer()
             releaseVideoRenderer()
             return
         }
@@ -1173,6 +1284,127 @@ class MainActivity : AppCompatActivity() {
         }
 
         syncGameFeed(CastSessionStore.gameFeed.value)
+        syncMiniCamera()
+    }
+
+    private fun syncMiniCamera() {
+        val liveState = CastSessionStore.uiState.value as? CastUiState.Live
+        val room = CastSessionStore.activeRoom.value
+        val track = CastSessionStore.localCameraTrack.value
+        if (
+            liveState == null ||
+            !liveState.mode.usesCamera ||
+            !CastSessionStore.miniCameraEnabled.value ||
+            !liveState.isCameraEnabled ||
+            room == null ||
+            track == null
+        ) {
+            releaseMiniCameraRenderer()
+            return
+        }
+
+        val format = CastSessionStore.cameraFormat.value
+        val miniWidth = resources.getDimensionPixelSize(
+            if (format == CasterCameraFormat.PORTRAIT_9_16) R.dimen.mini_cam_9_16_w else R.dimen.mini_cam_16_9_w,
+        )
+        val miniHeight = resources.getDimensionPixelSize(
+            if (format == CasterCameraFormat.PORTRAIT_9_16) R.dimen.mini_cam_9_16_h else R.dimen.mini_cam_16_9_h,
+        )
+        val containerLp = binding.boothMiniCamContainer.layoutParams
+        if (containerLp.width != miniWidth || containerLp.height != miniHeight) {
+            containerLp.width = miniWidth
+            containerLp.height = miniHeight
+            binding.boothMiniCamContainer.layoutParams = containerLp
+        }
+
+        binding.boothMiniCamContainer.clipToOutline = true
+        binding.boothMiniCamContainer.visibility = View.VISIBLE
+        updateGameFeedLabelMarginEnd(miniWidth + (20 * resources.displayMetrics.density).toInt())
+
+        if (miniCamInitializedForRoom !== room || miniCamRenderer == null) {
+            detachMiniCamTrack()
+            miniCamRenderer?.let { oldRenderer ->
+                try {
+                    oldRenderer.release()
+                } catch (_: Exception) {
+                }
+                binding.boothMiniCamContainer.removeView(oldRenderer)
+            }
+            miniCamRenderer = null
+            miniCamInitializedForRoom = null
+
+            val createdRenderer = TextureViewRenderer(this)
+            val rendererLp = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            binding.boothMiniCamContainer.addView(createdRenderer, rendererLp)
+
+            try {
+                room.initVideoRenderer(createdRenderer)
+                createdRenderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                createdRenderer.setEnableHardwareScaler(false)
+                miniCamRenderer = createdRenderer
+                miniCamInitializedForRoom = room
+            } catch (_: Exception) {
+                binding.boothMiniCamContainer.removeView(createdRenderer)
+                miniCamRenderer = null
+                miniCamInitializedForRoom = null
+                binding.boothMiniCamContainer.visibility = View.GONE
+                updateGameFeedLabelMarginEnd((10 * resources.displayMetrics.density).toInt())
+                return
+            }
+        }
+
+        val activeRenderer = miniCamRenderer ?: return
+        activeRenderer.setMirror(liveState.isFrontCamera)
+
+        if (currentMiniCamTrack !== track) {
+            detachMiniCamTrack()
+            try {
+                track.addRenderer(activeRenderer)
+                currentMiniCamTrack = track
+            } catch (_: Exception) {
+                currentMiniCamTrack = null
+                releaseMiniCameraRenderer()
+            }
+        }
+    }
+
+    private fun updateGameFeedLabelMarginEnd(marginEndPx: Int) {
+        val lp = binding.gameFeedLabel.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.marginEnd != marginEndPx) {
+            lp.marginEnd = marginEndPx
+            binding.gameFeedLabel.layoutParams = lp
+        }
+    }
+
+    private fun detachMiniCamTrack() {
+        val prevTrack = currentMiniCamTrack
+        val activeRenderer = miniCamRenderer
+        currentMiniCamTrack = null
+        if (prevTrack != null && activeRenderer != null) {
+            try {
+                prevTrack.removeRenderer(activeRenderer)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun releaseMiniCameraRenderer() {
+        detachMiniCamTrack()
+        val oldRenderer = miniCamRenderer
+        miniCamRenderer = null
+        miniCamInitializedForRoom = null
+        if (oldRenderer != null) {
+            try {
+                oldRenderer.release()
+            } catch (_: Exception) {
+            }
+            binding.boothMiniCamContainer.removeView(oldRenderer)
+        }
+        binding.boothMiniCamContainer.visibility = View.GONE
+        updateGameFeedLabelMarginEnd((10 * resources.displayMetrics.density).toInt())
     }
 
     private fun syncGameFeed(feed: GameFeedState) {
