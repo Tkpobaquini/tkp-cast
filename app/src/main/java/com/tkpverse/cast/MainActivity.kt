@@ -26,7 +26,7 @@ import io.livekit.android.room.track.RemoteVideoTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.webrtc.RendererCommon
+import livekit.org.webrtc.RendererCommon
 
 class MainActivity : AppCompatActivity() {
 
