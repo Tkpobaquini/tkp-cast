@@ -1,5 +1,7 @@
 package com.tkpverse.cast
 
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.RemoteVideoTrack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -7,6 +9,9 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Credenciales efímeras de conexión mantenidas exclusivamente en RAM.
  * Nunca se persisten en SharedPreferences, archivos ni logs.
+ *
+ * Los campos [role], [mode] y [metadata] son opcionales y se populan solo
+ * si el backend de TKPverse los incluye en la respuesta de cast-exchange.
  */
 data class PendingCastSession(
     val token: String,
@@ -14,6 +19,20 @@ data class PendingCastSession(
     val roomName: String,
     val identity: String,
     val roomTitle: String,
+    val selectedMode: CastMode = CastMode.PLAYER,
+    val role: String? = null,
+    val mode: String? = null,
+    val metadata: String? = null,
+)
+
+data class GameFeedState(
+    val track: RemoteVideoTrack? = null,
+    val label: String? = null,
+)
+
+data class MicMeterState(
+    val level: Float = 0f,
+    val isSpeaking: Boolean = false,
 )
 
 sealed interface CastUiState {
@@ -24,6 +43,7 @@ sealed interface CastUiState {
 
     data class Connecting(
         val roomTitle: String,
+        val mode: CastMode = CastMode.PLAYER,
     ) : CastUiState
 
     data class Live(
@@ -31,9 +51,16 @@ sealed interface CastUiState {
         val width: Int,
         val height: Int,
         val fps: Int,
+        val mode: CastMode = CastMode.PLAYER,
+        val isMicMuted: Boolean = false,
+        val isCameraEnabled: Boolean = false,
+        val isFrontCamera: Boolean = true,
+        val audioRoute: AudioRouteInfo = AudioRouteInfo(),
     ) : CastUiState
 
-    data object Stopping : CastUiState
+    data class Stopping(
+        val mode: CastMode = CastMode.PLAYER,
+    ) : CastUiState
 }
 
 object CastSessionStore {
@@ -42,6 +69,18 @@ object CastSessionStore {
 
     private val _uiState = MutableStateFlow<CastUiState>(CastUiState.Idle())
     val uiState: StateFlow<CastUiState> = _uiState.asStateFlow()
+
+    private val _activeRoom = MutableStateFlow<Room?>(null)
+    val activeRoom: StateFlow<Room?> = _activeRoom.asStateFlow()
+
+    private val _gameFeed = MutableStateFlow(GameFeedState())
+    val gameFeed: StateFlow<GameFeedState> = _gameFeed.asStateFlow()
+
+    private val _micMeter = MutableStateFlow(MicMeterState())
+    val micMeter: StateFlow<MicMeterState> = _micMeter.asStateFlow()
+
+    private val _gameVolume = MutableStateFlow(1.0f)
+    val gameVolume: StateFlow<Float> = _gameVolume.asStateFlow()
 
     fun setPending(session: PendingCastSession) {
         pendingSession = session
@@ -59,5 +98,28 @@ object CastSessionStore {
 
     fun setState(state: CastUiState) {
         _uiState.value = state
+    }
+
+    fun setActiveRoom(room: Room?) {
+        _activeRoom.value = room
+    }
+
+    fun setGameFeed(track: RemoteVideoTrack?, label: String?) {
+        _gameFeed.value = GameFeedState(track = track, label = label)
+    }
+
+    fun setMicMeter(level: Float, isSpeaking: Boolean) {
+        val clamped = level.coerceIn(0f, 1f)
+        _micMeter.value = MicMeterState(level = clamped, isSpeaking = isSpeaking)
+    }
+
+    fun setGameVolume(volume: Float) {
+        _gameVolume.value = volume.coerceIn(0f, 1f)
+    }
+
+    fun resetBoothMedia() {
+        _gameFeed.value = GameFeedState()
+        _micMeter.value = MicMeterState()
+        _activeRoom.value = null
     }
 }

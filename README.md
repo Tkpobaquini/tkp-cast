@@ -1,10 +1,38 @@
 # TKP Cast (`com.tkpverse.cast`)
 
-Micro-app Android de un solo propósito para transmitir la pantalla del teléfono hacia **TKP Live** (LiveKit) usando el puente efímero de un solo uso de `tkpverse.com`.
+Micro-app Android para transmitir pantalla o narrar partidas en cabina hacia **TKP Live** (LiveKit) usando el puente efímero de un solo uso de `tkpverse.com`.
 
-- **Solo video de pantalla** (`H.264`, máx. `1280×720` respetando la relación de aspecto del teléfono, `30 FPS`, `simulcast = false`, `maxBitrate = 2.5 Mbps`). Sin cámara, micrófono ni audio.
+## Modos soportados
+
+- **Jugador (`player`) — flujo original intacto:** solo video de pantalla (`H.264`, máx. `1280×720` respetando relación de aspecto, `30 FPS`, `simulcast = false`, `maxBitrate = 2.5 Mbps`). Sin cámara, micrófono ni audio (`autoSubscribe = false`, `foregroundServiceType = mediaProjection`).
+- **Caster (`caster`):** cámara inicial `1280×720 @ 30 FPS` (`H.264`, `simulcast = false`, `maxBitrate = 1.4 Mbps`) + micrófono (`AEC` / `NS` / `AGC`, `64 kbps`), cambio de cámara frontal/trasera en vivo, visualización del feed principal del juego con control de volumen local y enrutamiento prioritario para audífonos con cable / USB-C / Bluetooth (`foregroundServiceType = camera|microphone`, sin `MediaProjection`).
+- **Co-Caster (`co_caster`):** únicamente micrófono (`AEC` / `NS` / `AGC`, `64 kbps`), visualización del feed principal del juego con control de volumen local y enrutamiento prioritario para audífonos (`foregroundServiceType = microphone`, sin video ni `MediaProjection`).
+
 - **Sin persistencia de credenciales:** el código y el token JWT viven solo en memoria RAM mientras se inicia la transmisión y nunca se guardan en `SharedPreferences` ni en logs.
-- **Cierre limpio:** al pulsar **Detener**, al revocarse `MediaProjection` o si el servidor expulsa/desconecta al participante del slot, detiene la captura, cierra la sala, apaga el servicio y vuelve al inicio sin reconectar automáticamente.
+- **Cierre limpio:** al pulsar **Detener / Desconectar**, al revocarse `MediaProjection` o si el servidor expulsa/desconecta al participante del slot, detiene la captura, cierra la sala, restaura el `AudioManager`, apaga el servicio y vuelve al inicio sin reconectar automáticamente.
+
+## Contrato con TKPverse / OBS (Fase 1)
+
+El endpoint `POST https://tkpverse.com/api/livekit/cast-exchange` **no cambia su request** (`{"code": "<codigo>"}`) para no romper validaciones estrictas existentes.
+
+### Deep link opcional
+- Compatibilidad existente: `tkpcast://join?code=<codigo>`
+- Preselección de modo opcional: `tkpcast://join?code=<codigo>&mode=player|caster|co_caster`
+
+### Nombres de pista publicados en LiveKit
+| Modo | Pista de video | Pista de audio | `Track.Source` |
+| :--- | :--- | :--- | :--- |
+| Jugador (`player`) | `screen_share` | *(ninguna)* | `SCREEN_SHARE` |
+| Caster (`caster`) | `caster_camera` | `caster_mic` | `CAMERA` / `MICROPHONE` |
+| Co-Caster (`co_caster`) | *(ninguna)* | `co_caster_mic` | `MICROPHONE` |
+
+### Recomendación para el backend al generar el token LiveKit
+Si `cast-exchange` desea diferenciar roles explícitamente para TKPverse web / OBS, puede devolver opcionalmente `role`, `mode` y `metadata` en la respuesta JSON (la app los lee sin fallar si están ausentes) y emitir el JWT de LiveKit con:
+- **Jugador:** `canPublishSources: ["screen_share"]`, `metadata: '{"role":"player"}'`
+- **Caster:** `canSubscribe: true`, `canPublishSources: ["camera","microphone"]`, `metadata: '{"role":"caster"}'`
+- **Co-Caster:** `canSubscribe: true`, `canPublishSources: ["microphone"]`, `metadata: '{"role":"co_caster"}'`
+
+> Nota: `canSubscribe: true` es necesario en los tokens de Caster y Co-Caster para que la cabina reciba el video y el audio principal de la partida.
 
 ## Instalación del APK en Android (orígenes desconocidos)
 

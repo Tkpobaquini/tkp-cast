@@ -11,22 +11,35 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
+import io.livekit.android.AudioOptions
 import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
 import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.AudioTrackPublishOptions
+import io.livekit.android.room.participant.RemoteParticipant
 import io.livekit.android.room.participant.VideoTrackPublishOptions
+import io.livekit.android.room.track.CameraPosition
+import io.livekit.android.room.track.LocalAudioTrack
+import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalScreencastVideoTrack
+import io.livekit.android.room.track.LocalTrackPublication
+import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.LocalVideoTrackOptions
+import io.livekit.android.room.track.RemoteAudioTrack
+import io.livekit.android.room.track.RemoteVideoTrack
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.TrackPublication
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.VideoCodec
 import io.livekit.android.room.track.VideoEncoding
@@ -38,22 +51,94 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.webrtc.AudioTrackSink
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
- * Foreground Service dedicado a la captura de pantalla (solo video H.264,
- * 30 FPS máx., hasta 1280×720 manteniendo proporción, sin simulcast ni audio).
+ * Foreground Service de TKP Cast compatible con Android 14+ (API 34+):
+ * - [CastMode.PLAYER]: solo `mediaProjection`, captura de pantalla H.264 720p@30fps sin audio (flujo intacto).
+ * - [CastMode.CASTER]: `camera|microphone`, cámara 720p@30fps H.264 + mic (AEC/NS/AGC) y suscripción al juego.
+ * - [CastMode.CO_CASTER]: solo `microphone`, audio con AEC/NS/AGC y suscripción al juego.
  */
 class ScreenShareService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val stopping = AtomicBoolean(false)
 
+    private var activeMode: CastMode = CastMode.PLAYER
+
     private var room: Room? = null
     private var screencastTrack: LocalScreencastVideoTrack? = null
+    private var cameraTrack: LocalVideoTrack? = null
+    private var cameraPublication: LocalTrackPublication? = null
+    private var micTrack: LocalAudioTrack? = null
+    private var micPublication: LocalTrackPublication? = null
+    private var audioRouter: CastAudioRouter? = null
+
+    private val remoteAudioTracks = ConcurrentHashMap<String, RemoteAudioTrack>()
+
+    @Volatile
+    private var isMicMuted: Boolean = false
+
+    @Volatile
+    private var isCameraEnabled: Boolean = false
+
+    @Volatile
+    private var isFrontCamera: Boolean = true
+
+    @Volatile
+    private var currentAudioRoute: AudioRouteInfo = AudioRouteInfo()
+
+    @Volatile
+    private var smoothedMicLevel: Float = 0f
+
+    private val lastMicEmitMs = AtomicLong(0L)
+    private val lastMicSinkMs = AtomicLong(0L)
+
     private var eventCollectorJob: Job? = null
     private var startJob: Job? = null
+
+    private val localAudioSink = object : AudioTrackSink {
+        override fun onData(
+            audioData: ByteBuffer?,
+            bitsPerSample: Int,
+            sampleRate: Int,
+            numberOfChannels: Int,
+            numberOfFrames: Int,
+            absoluteCaptureTimestampMs: Long,
+        ) {
+            if (audioData == null || bitsPerSample != 16 || isMicMuted || stopping.get()) return
+            val now = SystemClock.elapsedRealtime()
+            lastMicSinkMs.set(now)
+            val prevEmit = lastMicEmitMs.get()
+            if (now - prevEmit < MIC_LEVEL_THROTTLE_MS) return
+            if (!lastMicEmitMs.compareAndSet(prevEmit, now)) return
+
+            val duplicate = audioData.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            val sampleCount = duplicate.remaining() / 2
+            if (sampleCount <= 0) return
+
+            var sumSquares = 0.0
+            for (i in 0 until sampleCount) {
+                val sample = duplicate.short.toDouble() / 32768.0
+                sumSquares += sample * sample
+            }
+            val rms = sqrt(sumSquares / sampleCount)
+            val normalized = (rms * MIC_RMS_GAIN).toFloat().coerceIn(0f, 1f)
+            val smoothed = (smoothedMicLevel * 0.45f) + (normalized * 0.55f)
+            smoothedMicLevel = smoothed
+            CastSessionStore.setMicMeter(
+                level = smoothed,
+                isSpeaking = smoothed >= SPEAKING_THRESHOLD,
+            )
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -63,67 +148,143 @@ class ScreenShareService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        return when (intent?.action) {
             ACTION_STOP -> {
+                val stopMsg = if (activeMode.isBoothMode) {
+                    getString(R.string.status_booth_stopped)
+                } else {
+                    getString(R.string.status_stopped)
+                }
                 stopSession(
-                    message = getString(R.string.status_stopped),
+                    message = stopMsg,
                     isError = false,
                     bringHome = false,
                 )
-                return START_NOT_STICKY
+                START_NOT_STICKY
             }
 
-            ACTION_START -> {
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
-                val resultData = IntentCompat.getParcelableExtra(
-                    intent,
-                    EXTRA_RESULT_DATA,
-                    Intent::class.java,
-                )
-                val session = CastSessionStore.consumePending()
-
-                val initialTitle = session?.roomTitle ?: getString(R.string.app_name)
-                if (!promoteToForeground(buildNotification(initialTitle, getString(R.string.notif_connecting)))) {
-                    CastSessionStore.clearPending()
-                    CastSessionStore.setState(
-                        CastUiState.Idle(
-                            statusMessage = getString(R.string.error_foreground_service),
-                            isError = true,
-                        ),
-                    )
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-
-                if (resultCode != Activity.RESULT_OK || resultData == null || session == null) {
-                    stopSession(
-                        message = getString(R.string.error_missing_projection),
-                        isError = true,
-                        bringHome = true,
-                    )
-                    return START_NOT_STICKY
-                }
-
-                if (startJob?.isActive == true) {
-                    return START_NOT_STICKY
-                }
-
-                stopping.set(false)
-                CastSessionStore.setState(CastUiState.Connecting(session.roomTitle))
-                startJob = serviceScope.launch {
-                    startBroadcast(session, resultData)
-                }
-                return START_NOT_STICKY
+            ACTION_TOGGLE_MIC -> {
+                handleToggleMic()
+                START_NOT_STICKY
             }
+
+            ACTION_TOGGLE_CAMERA -> {
+                handleToggleCamera()
+                START_NOT_STICKY
+            }
+
+            ACTION_SWITCH_CAMERA -> {
+                handleSwitchCamera()
+                START_NOT_STICKY
+            }
+
+            ACTION_SET_GAME_VOLUME -> {
+                val volume = intent.getFloatExtra(EXTRA_VOLUME, 1.0f).coerceIn(0f, 1f)
+                handleSetGameVolume(volume)
+                START_NOT_STICKY
+            }
+
+            ACTION_START -> handleStartAction(intent)
 
             else -> {
-                stopSelf()
-                return START_NOT_STICKY
+                if (room == null && startJob?.isActive != true) {
+                    stopSelf()
+                }
+                START_NOT_STICKY
             }
         }
     }
 
-    private suspend fun startBroadcast(
+    private fun handleStartAction(intent: Intent): Int {
+        val mode = CastMode.fromIntentValue(intent.getStringExtra(EXTRA_MODE))
+        val session = CastSessionStore.consumePending()
+        val initialTitle = session?.roomTitle ?: getString(R.string.app_name)
+
+        if (
+            !promoteToForeground(
+                notification = buildNotification(
+                    title = initialTitle,
+                    text = getString(R.string.notif_connecting),
+                    mode = mode,
+                ),
+                mode = mode,
+            )
+        ) {
+            CastSessionStore.clearPending()
+            CastSessionStore.setState(
+                CastUiState.Idle(
+                    statusMessage = getString(R.string.error_foreground_service),
+                    isError = true,
+                ),
+            )
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        val resultData = IntentCompat.getParcelableExtra(
+            intent,
+            EXTRA_RESULT_DATA,
+            Intent::class.java,
+        )
+
+        if (session == null) {
+            val missingMsg = if (mode.requiresMediaProjection) {
+                getString(R.string.error_missing_projection)
+            } else {
+                getString(R.string.error_missing_session)
+            }
+            stopSession(
+                message = missingMsg,
+                isError = true,
+                bringHome = true,
+            )
+            return START_NOT_STICKY
+        }
+
+        if (mode.requiresMediaProjection && (resultCode != Activity.RESULT_OK || resultData == null)) {
+            stopSession(
+                message = getString(R.string.error_missing_projection),
+                isError = true,
+                bringHome = true,
+            )
+            return START_NOT_STICKY
+        }
+
+        if (startJob?.isActive == true) {
+            return START_NOT_STICKY
+        }
+
+        stopping.set(false)
+        activeMode = mode
+        isMicMuted = false
+        isCameraEnabled = mode.usesCamera
+        isFrontCamera = true
+        smoothedMicLevel = 0f
+        lastMicEmitMs.set(0L)
+        lastMicSinkMs.set(0L)
+
+        CastSessionStore.setState(
+            CastUiState.Connecting(
+                roomTitle = session.roomTitle,
+                mode = mode,
+            ),
+        )
+
+        startJob = serviceScope.launch {
+            if (mode == CastMode.PLAYER) {
+                startPlayerBroadcast(session, requireNotNull(resultData))
+            } else {
+                startBoothBroadcast(session, mode)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Flujo original de Modo Jugador (MediaProjection, solo video H.264, sin audio ni autoSubscribe).
+     */
+    private suspend fun startPlayerBroadcast(
         session: PendingCastSession,
         resultData: Intent,
     ) {
@@ -218,6 +379,7 @@ class ScreenShareService : Service() {
                     width = captureParams.width,
                     height = captureParams.height,
                     fps = captureParams.maxFps,
+                    mode = CastMode.PLAYER,
                 ),
             )
             updateNotification(
@@ -228,6 +390,7 @@ class ScreenShareService : Service() {
                     captureParams.height,
                     captureParams.maxFps,
                 ),
+                mode = CastMode.PLAYER,
             )
         } catch (_: SecurityException) {
             stopSession(
@@ -246,6 +409,382 @@ class ScreenShareService : Service() {
         }
     }
 
+    /**
+     * Flujo de Cabina para Modo Caster (Cámara 720p@30fps H.264 + Mic) y Co-Caster (Solo Voz).
+     */
+    private suspend fun startBoothBroadcast(
+        session: PendingCastSession,
+        mode: CastMode,
+    ) {
+        try {
+            val router = CastAudioRouter(applicationContext) { routeInfo ->
+                currentAudioRoute = routeInfo
+                publishBoothLiveStateIfActive()
+            }
+            audioRouter = router
+
+            val audioCaptureDefaults = LocalAudioTrackOptions(
+                echoCancellation = true,
+                noiseSuppression = true,
+                autoGainControl = true,
+            )
+
+            val createdRoom = LiveKit.create(
+                appContext = applicationContext,
+                options = RoomOptions(
+                    adaptiveStream = false,
+                    dynacast = false,
+                    audioTrackCaptureDefaults = audioCaptureDefaults,
+                ),
+                overrides = LiveKitOverrides(
+                    audioOptions = AudioOptions(
+                        audioHandler = router.createAudioSwitchHandler(),
+                    ),
+                ),
+            )
+            room = createdRoom
+
+            eventCollectorJob = serviceScope.launch {
+                createdRoom.events.collect { event ->
+                    when (event) {
+                        is RoomEvent.Disconnected -> {
+                            if (!stopping.get()) {
+                                val (msg, isErr) = describeDisconnectReason(event.reason)
+                                stopSession(
+                                    message = msg,
+                                    isError = isErr,
+                                    bringHome = true,
+                                )
+                            }
+                        }
+
+                        is RoomEvent.TrackSubscribed -> {
+                            val track = event.track
+                            if (track is RemoteAudioTrack) {
+                                track.sid?.let { remoteAudioTracks[it] = track }
+                                applyVolumeToTrack(track, CastSessionStore.gameVolume.value)
+                            } else if (track is RemoteVideoTrack) {
+                                refreshGameVideoFeed(createdRoom)
+                            }
+                        }
+
+                        is RoomEvent.TrackUnsubscribed -> {
+                            val track = event.track
+                            if (track is RemoteAudioTrack) {
+                                track.sid?.let { remoteAudioTracks.remove(it) }
+                            } else if (track is RemoteVideoTrack) {
+                                refreshGameVideoFeed(createdRoom)
+                            }
+                        }
+
+                        is RoomEvent.TrackMuted,
+                        is RoomEvent.TrackUnmuted,
+                        is RoomEvent.ParticipantConnected,
+                        is RoomEvent.ParticipantDisconnected,
+                        -> refreshGameVideoFeed(createdRoom)
+
+                        is RoomEvent.ActiveSpeakersChanged -> {
+                            // Respaldo de indicador si algún dispositivo no reporta PCM local.
+                            val now = SystemClock.elapsedRealtime()
+                            if (!isMicMuted && now - lastMicSinkMs.get() > MIC_SINK_FALLBACK_MS) {
+                                val localSid = createdRoom.localParticipant.sid
+                                val localSpeaker = event.speakers.firstOrNull { it.sid == localSid }
+                                if (localSpeaker != null) {
+                                    CastSessionStore.setMicMeter(
+                                        level = localSpeaker.audioLevel.coerceAtLeast(0.3f),
+                                        isSpeaking = true,
+                                    )
+                                } else {
+                                    CastSessionStore.setMicMeter(0f, false)
+                                }
+                            }
+                        }
+
+                        else -> Unit
+                    }
+                }
+            }
+
+            // autoSubscribe = true: el caster/co-caster recibe el video y audio del juego.
+            createdRoom.connect(
+                url = session.url,
+                token = session.token,
+                options = ConnectOptions(autoSubscribe = true),
+            )
+
+            if (stopping.get()) return
+
+            router.start()
+            CastSessionStore.setActiveRoom(createdRoom)
+            syncExistingRemoteMedia(createdRoom)
+
+            // Publicar pista de micrófono (Caster y Co-Caster).
+            val micTrackName = mode.micTrackName ?: DEFAULT_MIC_TRACK_NAME
+            val createdMic = createdRoom.localParticipant.createAudioTrack(
+                name = micTrackName,
+                options = audioCaptureDefaults,
+            )
+            micTrack = createdMic
+            createdMic.addSink(localAudioSink)
+
+            val audioPublishOptions = AudioTrackPublishOptions(
+                name = micTrackName,
+                audioBitrate = CASTER_AUDIO_BITRATE_BPS,
+                dtx = true,
+                red = true,
+                source = Track.Source.MICROPHONE,
+            )
+            val audioPublished = createdRoom.localParticipant.publishAudioTrack(
+                track = createdMic,
+                options = audioPublishOptions,
+            )
+            if (!audioPublished) {
+                throw IllegalStateException("No se pudo publicar la pista de micrófono.")
+            }
+            micPublication = createdRoom.localParticipant.getTrackPublication(Track.Source.MICROPHONE)
+
+            if (stopping.get()) return
+
+            // Publicar cámara 720p @ 30fps H.264 únicamente en Modo Caster.
+            if (mode.usesCamera) {
+                val cameraTrackName = mode.cameraTrackName ?: DEFAULT_CAMERA_TRACK_NAME
+                val cameraCaptureParams = VideoCaptureParameter(
+                    width = CASTER_VIDEO_WIDTH,
+                    height = CASTER_VIDEO_HEIGHT,
+                    maxFps = CASTER_VIDEO_FPS,
+                )
+                val cameraOptions = LocalVideoTrackOptions(
+                    isScreencast = false,
+                    position = CameraPosition.FRONT,
+                    captureParams = cameraCaptureParams,
+                )
+                val createdCamera = createdRoom.localParticipant.createVideoTrack(
+                    name = cameraTrackName,
+                    options = cameraOptions,
+                )
+                cameraTrack = createdCamera
+                createdCamera.startCapture()
+
+                if (stopping.get()) return
+
+                val cameraPublishOptions = VideoTrackPublishOptions(
+                    name = cameraTrackName,
+                    videoCodec = VideoCodec.H264.codecName,
+                    simulcast = false,
+                    videoEncoding = VideoEncoding(
+                        maxBitrate = CASTER_VIDEO_BITRATE_BPS,
+                        maxFps = CASTER_VIDEO_FPS,
+                    ),
+                    source = Track.Source.CAMERA,
+                )
+                val videoPublished = createdRoom.localParticipant.publishVideoTrack(
+                    track = createdCamera,
+                    options = cameraPublishOptions,
+                )
+                if (!videoPublished) {
+                    throw IllegalStateException("No se pudo publicar la pista de cámara.")
+                }
+                cameraPublication = createdRoom.localParticipant.getTrackPublication(Track.Source.CAMERA)
+                isCameraEnabled = true
+                isFrontCamera = true
+            } else {
+                isCameraEnabled = false
+            }
+
+            if (stopping.get()) return
+
+            // Reforzar enrutamiento externo después de iniciar captura de micrófono.
+            router.enforcePreferredRoute()
+
+            CastSessionStore.setState(
+                CastUiState.Live(
+                    roomTitle = session.roomTitle,
+                    width = if (mode.usesCamera) CASTER_VIDEO_WIDTH else 0,
+                    height = if (mode.usesCamera) CASTER_VIDEO_HEIGHT else 0,
+                    fps = if (mode.usesCamera) CASTER_VIDEO_FPS else 0,
+                    mode = mode,
+                    isMicMuted = isMicMuted,
+                    isCameraEnabled = isCameraEnabled,
+                    isFrontCamera = isFrontCamera,
+                    audioRoute = currentAudioRoute,
+                ),
+            )
+            updateNotification(
+                title = session.roomTitle,
+                text = if (mode == CastMode.CASTER) {
+                    getString(R.string.notif_booth_caster_live)
+                } else {
+                    getString(R.string.notif_booth_co_caster_live)
+                },
+                mode = mode,
+            )
+        } catch (_: SecurityException) {
+            stopSession(
+                message = getString(R.string.error_booth_permission_denied),
+                isError = true,
+                bringHome = true,
+            )
+        } catch (_: Exception) {
+            if (!stopping.get()) {
+                stopSession(
+                    message = getString(R.string.error_booth_failed),
+                    isError = true,
+                    bringHome = true,
+                )
+            }
+        }
+    }
+
+    private fun handleToggleMic() {
+        val activeRoom = room ?: return
+        if (!activeMode.usesMicrophone || stopping.get()) return
+
+        val nextMuted = !isMicMuted
+        isMicMuted = nextMuted
+        try {
+            val pub = micPublication
+                ?: activeRoom.localParticipant.getTrackPublication(Track.Source.MICROPHONE)
+            micPublication = pub
+            pub?.muted = nextMuted
+        } catch (_: Exception) {
+        }
+
+        if (nextMuted) {
+            smoothedMicLevel = 0f
+            CastSessionStore.setMicMeter(0f, false)
+        }
+        publishBoothLiveStateIfActive()
+    }
+
+    private fun handleToggleCamera() {
+        val activeRoom = room ?: return
+        if (!activeMode.usesCamera || stopping.get()) return
+
+        val nextEnabled = !isCameraEnabled
+        isCameraEnabled = nextEnabled
+        try {
+            val pub = cameraPublication
+                ?: activeRoom.localParticipant.getTrackPublication(Track.Source.CAMERA)
+            cameraPublication = pub
+
+            if (nextEnabled) {
+                cameraTrack?.startCapture()
+                pub?.muted = false
+            } else {
+                pub?.muted = true
+                cameraTrack?.stopCapture()
+            }
+        } catch (_: Exception) {
+        }
+        publishBoothLiveStateIfActive()
+    }
+
+    private fun handleSwitchCamera() {
+        if (!activeMode.usesCamera || !isCameraEnabled || stopping.get()) return
+        val activeCamera = cameraTrack ?: return
+
+        val nextFront = !isFrontCamera
+        val targetPosition = if (nextFront) CameraPosition.FRONT else CameraPosition.BACK
+        try {
+            activeCamera.switchCamera(position = targetPosition)
+            isFrontCamera = nextFront
+            publishBoothLiveStateIfActive()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun handleSetGameVolume(volume: Float) {
+        CastSessionStore.setGameVolume(volume)
+        remoteAudioTracks.values.forEach { track ->
+            applyVolumeToTrack(track, volume)
+        }
+    }
+
+    private fun applyVolumeToTrack(track: RemoteAudioTrack, volume: Float) {
+        try {
+            track.setVolume(volume.coerceIn(0f, 1f).toDouble())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun syncExistingRemoteMedia(activeRoom: Room) {
+        val volume = CastSessionStore.gameVolume.value
+        for (participant in activeRoom.remoteParticipants.values) {
+            for ((_, track) in participant.audioTrackPublications) {
+                if (track is RemoteAudioTrack) {
+                    track.sid?.let { remoteAudioTracks[it] = track }
+                    applyVolumeToTrack(track, volume)
+                }
+            }
+        }
+        refreshGameVideoFeed(activeRoom)
+    }
+
+    private fun refreshGameVideoFeed(activeRoom: Room) {
+        val selected = selectBestGameVideo(activeRoom.remoteParticipants.values)
+        if (selected != null) {
+            val (participant, track) = selected
+            val displayName = participant.name?.takeIf { it.isNotBlank() }
+                ?: participant.identity?.value
+                ?: getString(R.string.app_name)
+            CastSessionStore.setGameFeed(
+                track = track,
+                label = getString(R.string.booth_feed_label_format, displayName),
+            )
+        } else {
+            CastSessionStore.setGameFeed(track = null, label = null)
+        }
+    }
+
+    /**
+     * Prioriza pistas `SCREEN_SHARE` / `screen_share` activas (feed principal del juego).
+     * Si no hay ninguna, usa la primera pista de video remota disponible como respaldo.
+     */
+    private fun selectBestGameVideo(
+        participants: Collection<RemoteParticipant>,
+    ): Pair<RemoteParticipant, RemoteVideoTrack>? {
+        var fallbackCandidate: Pair<RemoteParticipant, RemoteVideoTrack>? = null
+        var mutedScreenCandidate: Pair<RemoteParticipant, RemoteVideoTrack>? = null
+
+        for (participant in participants) {
+            for ((publication, track) in participant.videoTrackPublications) {
+                if (track !is RemoteVideoTrack) continue
+                val isScreenShare = isMainGameTrack(publication)
+                if (isScreenShare) {
+                    if (!publication.muted) {
+                        return participant to track
+                    }
+                    if (mutedScreenCandidate == null) {
+                        mutedScreenCandidate = participant to track
+                    }
+                } else if (fallbackCandidate == null && !publication.muted) {
+                    fallbackCandidate = participant to track
+                }
+            }
+        }
+
+        return mutedScreenCandidate ?: fallbackCandidate
+    }
+
+    private fun isMainGameTrack(publication: TrackPublication): Boolean {
+        return publication.source == Track.Source.SCREEN_SHARE ||
+            publication.name.equals(SCREEN_TRACK_NAME, ignoreCase = true)
+    }
+
+    private fun publishBoothLiveStateIfActive() {
+        val current = CastSessionStore.uiState.value
+        if (current is CastUiState.Live && current.mode.isBoothMode) {
+            CastSessionStore.setState(
+                current.copy(
+                    isMicMuted = isMicMuted,
+                    isCameraEnabled = isCameraEnabled,
+                    isFrontCamera = isFrontCamera,
+                    audioRoute = currentAudioRoute,
+                ),
+            )
+        }
+    }
+
     private fun stopSession(
         message: String,
         isError: Boolean,
@@ -253,33 +792,75 @@ class ScreenShareService : Service() {
     ) {
         if (!stopping.compareAndSet(false, true)) return
 
-        CastSessionStore.setState(CastUiState.Stopping)
+        val closingMode = activeMode
+        CastSessionStore.setState(CastUiState.Stopping(closingMode))
         CastSessionStore.clearPending()
+        CastSessionStore.resetBoothMedia()
         eventCollectorJob?.cancel()
         eventCollectorJob = null
         startJob?.cancel()
         startJob = null
 
         val activeRoom = room
-        val activeTrack = screencastTrack
+        val activeScreenTrack = screencastTrack
+        val activeCameraTrack = cameraTrack
+        val activeMicTrack = micTrack
+        val activeRouter = audioRouter
+
         room = null
         screencastTrack = null
+        cameraTrack = null
+        cameraPublication = null
+        micTrack = null
+        micPublication = null
+        audioRouter = null
+        remoteAudioTracks.clear()
+        smoothedMicLevel = 0f
 
         serviceScope.launch {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 try {
-                    if (activeTrack != null) {
+                    if (activeScreenTrack != null) {
                         try {
-                            activeRoom?.localParticipant?.unpublishTrack(activeTrack)
-                        } catch (_: Exception) {
-                            // La sala ya pudo haber sido cerrada por el servidor.
-                        }
-                        try {
-                            activeTrack.stopCapture()
+                            activeRoom?.localParticipant?.unpublishTrack(activeScreenTrack)
                         } catch (_: Exception) {
                         }
                         try {
-                            activeTrack.stop()
+                            activeScreenTrack.stopCapture()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            activeScreenTrack.stop()
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    if (activeCameraTrack != null) {
+                        try {
+                            activeRoom?.localParticipant?.unpublishTrack(activeCameraTrack)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            activeCameraTrack.stopCapture()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            activeCameraTrack.stop()
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    if (activeMicTrack != null) {
+                        try {
+                            activeMicTrack.removeSink(localAudioSink)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            activeRoom?.localParticipant?.unpublishTrack(activeMicTrack)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            activeMicTrack.stop()
                         } catch (_: Exception) {
                         }
                     }
@@ -294,6 +875,8 @@ class ScreenShareService : Service() {
                         } catch (_: Exception) {
                         }
                     }
+
+                    activeRouter?.stop()
                 } finally {
                     CastSessionStore.setState(
                         CastUiState.Idle(
@@ -317,7 +900,11 @@ class ScreenShareService : Service() {
     override fun onDestroy() {
         if (!stopping.get()) {
             stopSession(
-                message = getString(R.string.status_stopped),
+                message = if (activeMode.isBoothMode) {
+                    getString(R.string.status_booth_stopped)
+                } else {
+                    getString(R.string.status_stopped)
+                },
                 isError = false,
                 bringHome = false,
             )
@@ -326,17 +913,42 @@ class ScreenShareService : Service() {
         super.onDestroy()
     }
 
-    private fun promoteToForeground(notification: Notification): Boolean {
+    private fun promoteToForeground(
+        notification: Notification,
+        mode: CastMode,
+    ): Boolean {
         return try {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                resolveForegroundServiceType(mode),
             )
             true
         } catch (_: SecurityException) {
             false
+        }
+    }
+
+    private fun resolveForegroundServiceType(mode: CastMode): Int {
+        return when (mode) {
+            CastMode.PLAYER -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            CastMode.CASTER -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+                }
+            }
+
+            CastMode.CO_CASTER -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
+                }
+            }
         }
     }
 
@@ -353,7 +965,7 @@ class ScreenShareService : Service() {
             -> getString(R.string.status_room_closed) to false
 
             DisconnectReason.CLIENT_INITIATED ->
-                getString(R.string.status_stopped) to false
+                (if (activeMode.isBoothMode) getString(R.string.status_booth_stopped) else getString(R.string.status_stopped)) to false
 
             else ->
                 getString(R.string.status_disconnected) to true
@@ -417,7 +1029,11 @@ class ScreenShareService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(title: String, text: String): Notification {
+    private fun buildNotification(
+        title: String,
+        text: String,
+        mode: CastMode,
+    ): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -438,6 +1054,12 @@ class ScreenShareService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val stopLabel = if (mode.isBoothMode) {
+            getString(R.string.btn_disconnect)
+        } else {
+            getString(R.string.btn_stop)
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_cast)
             .setContentTitle(title)
@@ -446,13 +1068,17 @@ class ScreenShareService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPendingIntent)
-            .addAction(0, getString(R.string.btn_stop), stopPendingIntent)
+            .addAction(0, stopLabel, stopPendingIntent)
             .build()
     }
 
-    private fun updateNotification(title: String, text: String) {
+    private fun updateNotification(
+        title: String,
+        text: String,
+        mode: CastMode,
+    ) {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(title, text))
+        manager.notify(NOTIFICATION_ID, buildNotification(title, text, mode))
     }
 
     private fun tryOpenMainActivity() {
@@ -471,16 +1097,38 @@ class ScreenShareService : Service() {
     companion object {
         const val ACTION_START = "com.tkpverse.cast.action.START"
         const val ACTION_STOP = "com.tkpverse.cast.action.STOP"
+        const val ACTION_TOGGLE_MIC = "com.tkpverse.cast.action.TOGGLE_MIC"
+        const val ACTION_TOGGLE_CAMERA = "com.tkpverse.cast.action.TOGGLE_CAMERA"
+        const val ACTION_SWITCH_CAMERA = "com.tkpverse.cast.action.SWITCH_CAMERA"
+        const val ACTION_SET_GAME_VOLUME = "com.tkpverse.cast.action.SET_GAME_VOLUME"
+
+        const val EXTRA_MODE = "extra_mode"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
+        const val EXTRA_VOLUME = "extra_volume"
 
         private const val CHANNEL_ID = "tkp_cast_live"
         private const val NOTIFICATION_ID = 1001
         private const val SCREEN_TRACK_NAME = "screen_share"
+        private const val DEFAULT_CAMERA_TRACK_NAME = "caster_camera"
+        private const val DEFAULT_MIC_TRACK_NAME = "caster_mic"
 
+        // Modo Jugador (sin cambios)
         private const val MAX_LONG_SIDE = 1280
         private const val MAX_SHORT_SIDE = 720
         private const val MAX_FPS = 30
         private const val MAX_BITRATE_BPS = 2_500_000
+
+        // Modo Caster / Co-Caster
+        private const val CASTER_VIDEO_WIDTH = 1280
+        private const val CASTER_VIDEO_HEIGHT = 720
+        private const val CASTER_VIDEO_FPS = 30
+        private const val CASTER_VIDEO_BITRATE_BPS = 1_400_000
+        private const val CASTER_AUDIO_BITRATE_BPS = 64_000
+
+        private const val MIC_LEVEL_THROTTLE_MS = 60L
+        private const val MIC_SINK_FALLBACK_MS = 450L
+        private const val MIC_RMS_GAIN = 4.5
+        private const val SPEAKING_THRESHOLD = 0.14f
     }
 }

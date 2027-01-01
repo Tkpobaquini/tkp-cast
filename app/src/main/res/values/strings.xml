@@ -1,37 +1,99 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TKP Cast</string>
-    <string name="app_subtitle">Transmisión directa de pantalla para TKP Live</string>
+    <string name="app_subtitle">Transmisión directa para TKP Live</string>
+
     <string name="badge_beta">Solo video · H.264 · 30 FPS</string>
+    <string name="badge_mode_player">Jugador · Pantalla · H.264 · 30 FPS</string>
+    <string name="badge_mode_caster">Caster · Cámara 720p · H.264 · Mic</string>
+    <string name="badge_mode_co_caster">Co-Caster · Solo voz · AEC/NS/AGC</string>
+
+    <string name="label_mode">Modo de conexión</string>
+    <string name="mode_player">Jugador</string>
+    <string name="mode_caster">Caster</string>
+    <string name="mode_co_caster">Co-Caster</string>
+    <string name="mode_desc_player">Comparte tu pantalla (sin cámara ni micrófono) usando MediaProjection.</string>
+    <string name="mode_desc_caster">Cámara 720p @ 30 FPS + micrófono con feed en vivo del juego. No solicita MediaProjection.</string>
+    <string name="mode_desc_co_caster">Solo micrófono con feed en vivo del juego. Sin video ni MediaProjection.</string>
+
     <string name="label_code">Código de transmisión</string>
     <string name="hint_code">Pega el código de un solo uso</string>
     <string name="helper_code">Abre esta app desde la sala en tkpverse.com o pega el código (expira en 60 s).</string>
+
     <string name="privacy_warning">Al transmitir se verá todo lo que aparezca en tu pantalla (incluidas notificaciones). En Android 14+ puedes elegir una sola app si el sistema lo ofrece.</string>
+    <string name="booth_warning_caster">Se solicitará acceso a cámara y micrófono. Usa audífonos con cable, USB-C o Bluetooth para evitar eco durante la narración.</string>
+    <string name="booth_warning_co_caster">Se solicitará acceso únicamente al micrófono. Usa audífonos con cable, USB-C o Bluetooth para escuchar el juego con claridad.</string>
+
     <string name="btn_start_broadcast">Transmitir pantalla</string>
+    <string name="btn_start_caster">Entrar como Caster</string>
+    <string name="btn_start_co_caster">Entrar como Co-Caster</string>
     <string name="btn_validating">Verificando código…</string>
     <string name="btn_stop">Detener</string>
+    <string name="btn_disconnect">Desconectar</string>
+
+    <string name="btn_mic_on">Mic ON</string>
+    <string name="btn_mic_off">Mic OFF</string>
+    <string name="btn_cam_on">Cámara ON</string>
+    <string name="btn_cam_off">Cámara OFF</string>
+    <string name="btn_flip_camera">Voltear</string>
+
     <string name="badge_connecting">Conectando…</string>
     <string name="badge_live">EN VIVO</string>
     <string name="badge_stopping">Deteniendo…</string>
     <string name="live_specs_format">%1$d×%2$d · %3$d FPS · H.264 · Sin audio</string>
-    <string name="status_code_loaded">Código cargado desde TKPverse. Toca Transmitir pantalla.</string>
+
+    <string name="booth_waiting_video">Esperando feed de la partida…</string>
+    <string name="booth_waiting_video_hint">Cuando un jugador comparta su pantalla en la sala aparecerá aquí.</string>
+    <string name="booth_feed_label_format">Feed: %1$s</string>
+    <string name="booth_game_volume">Volumen del juego</string>
+    <string name="booth_volume_default">100%</string>
+    <string name="booth_volume_percent_format">%1$d%%</string>
+    <string name="booth_cam_front_on">Cám: Frontal</string>
+    <string name="booth_cam_back_on">Cám: Trasera</string>
+    <string name="booth_cam_off">Cám: OFF</string>
+    <string name="booth_mic_speaking">Micrófono activo · Hablando</string>
+    <string name="booth_mic_active">Micrófono activo</string>
+    <string name="booth_mic_muted">Micrófono silenciado</string>
+
+    <string name="audio_route_usb_headset">Audífonos USB-C</string>
+    <string name="audio_route_wired_headset">Audífonos con cable</string>
+    <string name="audio_route_usb_audio">Audio USB-C</string>
+    <string name="audio_route_bluetooth">Bluetooth</string>
+    <string name="audio_route_speaker">Altavoz</string>
+    <string name="audio_route_with_usb_mic_format">%1$s · Mic USB-C</string>
+
+    <string name="status_code_loaded">Código cargado desde TKPverse. Pulsa el botón para iniciar.</string>
+    <string name="status_code_loaded_mode_format">Código cargado en modo %1$s. Pulsa el botón para iniciar.</string>
     <string name="status_validating_code">Canjeando código con TKPverse…</string>
     <string name="status_starting_capture">Preparando captura de pantalla…</string>
+    <string name="status_starting_booth_caster">Iniciando cabina Caster (cámara + micrófono)…</string>
+    <string name="status_starting_booth_co_caster">Iniciando cabina Co-Caster (solo voz)…</string>
     <string name="status_stopped">Transmisión detenida.</string>
+    <string name="status_booth_stopped">Saliste de la cabina.</string>
     <string name="status_projection_cancelled">Captura cancelada. Como el código es de un solo uso, genera uno nuevo en TKPverse si deseas reintentar.</string>
     <string name="status_projection_revoked">Se detuvo la captura de pantalla desde el sistema.</string>
     <string name="status_removed_from_slot">Fuiste retirado del slot por el anfitrión. Transmisión detenida.</string>
     <string name="status_duplicate_identity">Se inició otra transmisión con tu cuenta. Esta sesión se cerró.</string>
     <string name="status_room_closed">La sala se cerró. Transmisión detenida.</string>
     <string name="status_disconnected">Se desconectó de la sala. Transmisión detenida sin reconexión automática.</string>
+
     <string name="warn_notification_denied">Permiso de notificaciones denegado: es posible que no veas el botón Detener en la barra de estado.</string>
-    <string name="error_empty_code">Ingresa o abre un código de TKPverse antes de transmitir.</string>
-    <string name="error_foreground_service">No se pudo iniciar el servicio de captura de pantalla.</string>
+    <string name="error_empty_code">Ingresa o abre un código de TKPverse antes de continuar.</string>
+    <string name="error_permissions_caster">Se necesitan permisos de Cámara y Micrófono para entrar en Modo Caster.</string>
+    <string name="error_permissions_co_caster">Se necesita permiso de Micrófono para entrar en Modo Co-Caster.</string>
+    <string name="error_permissions_permanently_denied">Habilita los permisos requeridos desde Ajustes de la app para usar este modo.</string>
+    <string name="error_foreground_service">No se pudo iniciar el servicio en primer plano para el modo seleccionado.</string>
     <string name="error_missing_projection">Faltan datos de sesión o permiso de pantalla. Genera un código nuevo en TKPverse.</string>
+    <string name="error_missing_session">Faltan datos de sesión para conectar a la cabina. Genera un código nuevo en TKPverse.</string>
     <string name="error_projection_denied">El sistema denegó la captura de pantalla. Intenta con un código nuevo.</string>
+    <string name="error_booth_permission_denied">El sistema denegó acceso a cámara o micrófono para iniciar la cabina.</string>
     <string name="error_broadcast_failed">No se pudo iniciar la transmisión. Revisa tu conexión e inténtalo con un código nuevo.</string>
+    <string name="error_booth_failed">No se pudo conectar a la cabina. Revisa tu conexión y que el código permita publicar este modo.</string>
+
     <string name="notif_channel_name">Transmisión TKP Cast</string>
-    <string name="notif_channel_desc">Mantiene activa la captura de pantalla hacia TKP Live y permite detenerla.</string>
+    <string name="notif_channel_desc">Mantiene activa la transmisión o cabina hacia TKP Live y permite detenerla.</string>
     <string name="notif_connecting">Conectando a TKP Live…</string>
     <string name="notif_live_format">Transmitiendo pantalla (%1$d×%2$d · %3$d FPS)</string>
+    <string name="notif_booth_caster_live">En cabina Caster (Cámara 720p · Mic)</string>
+    <string name="notif_booth_co_caster_live">En cabina Co-Caster (Solo voz)</string>
 </resources>
