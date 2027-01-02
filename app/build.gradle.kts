@@ -6,14 +6,14 @@ plugins {
 val ciVersionCode = (project.findProperty("appVersionCode") ?: project.findProperty("versionCode"))
     ?.toString()
     ?.toIntOrNull()
-    ?: 1
+    ?: 2
 val ciVersionName = (project.findProperty("appVersionName") ?: project.findProperty("versionName"))
     ?.toString()
     ?.trim()
     ?.removePrefix("v")
     ?.removePrefix("V")
     ?.takeIf { it.isNotBlank() }
-    ?: "1.0.0"
+    ?: "0.4.2"
 
 val keystoreFilePath = System.getenv("KEYSTORE_FILE")?.trim().orEmpty()
 val envStorePassword = System.getenv("STORE_PASSWORD")?.trim().orEmpty()
