@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
 
     private var exchanging = false
     private var selectedMode: CastMode = CastMode.PLAYER
+    private var selectedScreenOrientation: ScreenOrientationMode = ScreenOrientationMode.AUTO
     private var pendingPermissionMode: CastMode? = null
     private var lastSystemBarsInsets: Insets = Insets.NONE
     private var isBoothPaddingApplied = false
@@ -145,6 +146,7 @@ class MainActivity : AppCompatActivity() {
             val startIntent = Intent(this, ScreenShareService::class.java).apply {
                 action = ScreenShareService.ACTION_START
                 putExtra(ScreenShareService.EXTRA_MODE, CastMode.PLAYER.id)
+                putExtra(ScreenShareService.EXTRA_SCREEN_ORIENTATION, selectedScreenOrientation.id)
                 putExtra(ScreenShareService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ScreenShareService.EXTRA_RESULT_DATA, result.data)
             }
@@ -177,6 +179,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, backPressedCallback)
 
         setupModeSelector()
+        setupScreenOrientationSelector()
         setupBoothControls()
 
         binding.btnStartBroadcast.setOnClickListener {
@@ -285,6 +288,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupScreenOrientationSelector() {
+        selectedScreenOrientation = CastSessionStore.screenOrientationMode.value
+        binding.screenOrientationToggleGroup.check(
+            if (selectedScreenOrientation == ScreenOrientationMode.FORCE_LANDSCAPE) {
+                R.id.btnOrientationLandscape
+            } else {
+                R.id.btnOrientationAuto
+            },
+        )
+        applyScreenOrientationHint(selectedScreenOrientation)
+
+        binding.screenOrientationToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val mode = if (checkedId == R.id.btnOrientationLandscape) {
+                ScreenOrientationMode.FORCE_LANDSCAPE
+            } else {
+                ScreenOrientationMode.AUTO
+            }
+            selectedScreenOrientation = mode
+            CastSessionStore.setScreenOrientationMode(mode)
+            applyScreenOrientationHint(mode)
+        }
+    }
+
+    private fun applyScreenOrientationHint(mode: ScreenOrientationMode) {
+        binding.screenOrientationHint.text = if (mode == ScreenOrientationMode.FORCE_LANDSCAPE) {
+            getString(R.string.screen_orientation_desc_landscape)
+        } else {
+            getString(R.string.screen_orientation_desc_auto)
+        }
+    }
+
     private fun setupBoothControls() {
         binding.btnToggleMic.setOnClickListener {
             sendServiceAction(ScreenShareService.ACTION_TOGGLE_MIC)
@@ -307,6 +342,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySelectedModeUi(mode: CastMode) {
+        binding.screenOrientationSection.visibility =
+            if (mode == CastMode.PLAYER) View.VISIBLE else View.GONE
         when (mode) {
             CastMode.PLAYER -> {
                 binding.badgeMode.text = getString(R.string.badge_mode_player)
@@ -494,6 +531,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnModePlayer.isEnabled = enabled
         binding.btnModeCaster.isEnabled = enabled
         binding.btnModeCoCaster.isEnabled = enabled
+        binding.btnOrientationAuto.isEnabled = enabled
+        binding.btnOrientationLandscape.isEnabled = enabled
     }
 
     private fun sendServiceAction(action: String) {

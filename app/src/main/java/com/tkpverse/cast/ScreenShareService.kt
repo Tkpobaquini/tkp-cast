@@ -9,13 +9,19 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -53,6 +59,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import livekit.org.webrtc.AudioTrackSink
@@ -77,6 +84,32 @@ class ScreenShareService : Service() {
     private val stopping = AtomicBoolean(false)
 
     private var activeMode: CastMode = CastMode.PLAYER
+
+    @Volatile
+    private var screenOrientationMode: ScreenOrientationMode = ScreenOrientationMode.AUTO
+
+    @Volatile
+    private var lastCaptureWidth: Int = 0
+
+    @Volatile
+    private var lastCaptureHeight: Int = 0
+
+    private var activePlayerRoomTitle: String = ""
+    private var displayListenerRegistered: Boolean = false
+    private var orientationUpdateJob: Job? = null
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                scheduleScreenCaptureFormatUpdate()
+            }
+        }
+    }
 
     private var room: Room? = null
     private var screencastTrack: LocalScreencastVideoTrack? = null
@@ -316,6 +349,19 @@ class ScreenShareService : Service() {
 
         stopping.set(false)
         activeMode = mode
+        val requestedOrientation = if (intent.hasExtra(EXTRA_SCREEN_ORIENTATION)) {
+            ScreenOrientationMode.fromId(intent.getStringExtra(EXTRA_SCREEN_ORIENTATION))
+        } else {
+            CastSessionStore.screenOrientationMode.value
+        }
+        screenOrientationMode = requestedOrientation
+        if (mode == CastMode.PLAYER) {
+            CastSessionStore.setScreenOrientationMode(requestedOrientation)
+        }
+        activePlayerRoomTitle = session.roomTitle
+        lastCaptureWidth = 0
+        lastCaptureHeight = 0
+        unregisterDisplayListener()
         isMicMuted = false
         isCameraEnabled = mode.usesCamera
         isFrontCamera = true
@@ -361,8 +407,6 @@ class ScreenShareService : Service() {
         resultData: Intent,
     ) {
         try {
-            val captureParams = computeCaptureParams(this)
-
             val createdRoom = LiveKit.create(
                 appContext = applicationContext,
                 options = RoomOptions(
@@ -399,6 +443,11 @@ class ScreenShareService : Service() {
             )
 
             if (stopping.get()) return
+
+            // Calcular dimensiones justo antes de crear el capturador para reflejar la orientación real tras conectar.
+            val captureParams = computeCaptureParams(screenOrientationMode)
+            lastCaptureWidth = captureParams.width
+            lastCaptureHeight = captureParams.height
 
             val trackOptions = LocalVideoTrackOptions(
                 isScreencast = true,
@@ -464,6 +513,11 @@ class ScreenShareService : Service() {
                 ),
                 mode = CastMode.PLAYER,
             )
+
+            // Solo escuchar rotación cuando el modo elegido es Auto; Forzar Horizontal queda fijo en 1280×720.
+            if (screenOrientationMode == ScreenOrientationMode.AUTO) {
+                registerDisplayListener()
+            }
         } catch (_: SecurityException) {
             stopSession(
                 message = getString(R.string.error_projection_denied),
@@ -1046,6 +1100,10 @@ class ScreenShareService : Service() {
         eventCollectorJob = null
         startJob?.cancel()
         startJob = null
+        unregisterDisplayListener()
+        lastCaptureWidth = 0
+        lastCaptureHeight = 0
+        activePlayerRoomTitle = ""
         customBgLoadJob?.cancel()
         customBgLoadJob = null
         customBackgroundUri = null
@@ -1156,7 +1214,13 @@ class ScreenShareService : Service() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        scheduleScreenCaptureFormatUpdate()
+    }
+
     override fun onDestroy() {
+        unregisterDisplayListener()
         if (!stopping.get()) {
             stopSession(
                 message = if (activeMode.isBoothMode) {
@@ -1231,25 +1295,110 @@ class ScreenShareService : Service() {
         }
     }
 
-    private fun computeCaptureParams(context: Context): VideoCaptureParameter {
-        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val rawWidth: Int
-        val rawHeight: Int
+    private fun registerDisplayListener() {
+        if (displayListenerRegistered || screenOrientationMode != ScreenOrientationMode.AUTO) return
+        val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return
+        try {
+            displayManager.registerDisplayListener(displayListener, mainHandler)
+            displayListenerRegistered = true
+        } catch (_: Exception) {
+        }
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            rawWidth = bounds.width()
-            rawHeight = bounds.height()
-        } else {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            rawWidth = metrics.widthPixels
-            rawHeight = metrics.heightPixels
+    private fun unregisterDisplayListener() {
+        orientationUpdateJob?.cancel()
+        orientationUpdateJob = null
+        if (!displayListenerRegistered) return
+        displayListenerRegistered = false
+        try {
+            val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            displayManager?.unregisterDisplayListener(displayListener)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scheduleScreenCaptureFormatUpdate() {
+        if (
+            activeMode != CastMode.PLAYER ||
+            screenOrientationMode != ScreenOrientationMode.AUTO ||
+            stopping.get() ||
+            screencastTrack == null
+        ) {
+            return
+        }
+        orientationUpdateJob?.cancel()
+        orientationUpdateJob = serviceScope.launch {
+            delay(ROTATION_DEBOUNCE_MS)
+            applyDynamicScreenCaptureFormatIfNeeded()
+        }
+    }
+
+    private fun applyDynamicScreenCaptureFormatIfNeeded() {
+        if (
+            activeMode != CastMode.PLAYER ||
+            screenOrientationMode != ScreenOrientationMode.AUTO ||
+            stopping.get()
+        ) {
+            return
+        }
+        val activeTrack = screencastTrack ?: return
+        val nextParams = computeCaptureParams(ScreenOrientationMode.AUTO)
+        if (nextParams.width == lastCaptureWidth && nextParams.height == lastCaptureHeight) {
+            return
         }
 
+        try {
+            activeTrack.capturer.changeCaptureFormat(
+                nextParams.width,
+                nextParams.height,
+                nextParams.maxFps,
+            )
+            lastCaptureWidth = nextParams.width
+            lastCaptureHeight = nextParams.height
+
+            val current = CastSessionStore.uiState.value
+            val title = (current as? CastUiState.Live)?.roomTitle
+                ?: activePlayerRoomTitle.ifBlank { getString(R.string.app_name) }
+            if (current is CastUiState.Live && current.mode == CastMode.PLAYER) {
+                CastSessionStore.setState(
+                    current.copy(
+                        width = nextParams.width,
+                        height = nextParams.height,
+                        fps = nextParams.maxFps,
+                    ),
+                )
+            }
+            updateNotification(
+                title = title,
+                text = getString(
+                    R.string.notif_live_format,
+                    nextParams.width,
+                    nextParams.height,
+                    nextParams.maxFps,
+                ),
+                mode = CastMode.PLAYER,
+            )
+        } catch (_: Throwable) {
+            // En algunas ROMs Android 14/15 changeCaptureFormat puede lanzar excepción; nunca cortar la sesión.
+        }
+    }
+
+    private fun computeCaptureParams(orientationMode: ScreenOrientationMode): VideoCaptureParameter {
+        if (orientationMode == ScreenOrientationMode.FORCE_LANDSCAPE) {
+            return VideoCaptureParameter(
+                width = MAX_LONG_SIDE,
+                height = MAX_SHORT_SIDE,
+                maxFps = MAX_FPS,
+            )
+        }
+
+        val (rawWidth, rawHeight) = readRealDisplaySize()
         if (rawWidth <= 0 || rawHeight <= 0) {
-            return VideoCaptureParameter(width = MAX_LONG_SIDE, height = MAX_SHORT_SIDE, maxFps = MAX_FPS)
+            return VideoCaptureParameter(
+                width = MAX_LONG_SIDE,
+                height = MAX_SHORT_SIDE,
+                maxFps = MAX_FPS,
+            )
         }
 
         val isLandscape = rawWidth >= rawHeight
@@ -1273,6 +1422,63 @@ class ScreenShareService : Service() {
             height = evenHeight,
             maxFps = MAX_FPS,
         )
+    }
+
+    private fun readRealDisplaySize(): Pair<Int, Int> {
+        val displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        val displayContext = if (display != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            createDisplayContext(display)
+        } else {
+            this
+        }
+        val windowManager = displayContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+
+        var rawWidth = 0
+        var rawHeight = 0
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            rawWidth = bounds.width()
+            rawHeight = bounds.height()
+        } else if (display != null) {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            display.getRealMetrics(metrics)
+            rawWidth = metrics.widthPixels
+            rawHeight = metrics.heightPixels
+        } else if (windowManager != null) {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            rawWidth = metrics.widthPixels
+            rawHeight = metrics.heightPixels
+        }
+
+        if (rawWidth <= 0 || rawHeight <= 0) {
+            return MAX_LONG_SIDE to MAX_SHORT_SIDE
+        }
+
+        // Confirmar coherencia usando el modo físico natural del panel + display.rotation
+        // (funciona en teléfonos portrait-natural y tablets landscape-natural).
+        if (display != null) {
+            val physicalW = display.mode.physicalWidth
+            val physicalH = display.mode.physicalHeight
+            if (physicalW > 0 && physicalH > 0 && physicalW != physicalH) {
+                val isQuarterTurn = display.rotation == Surface.ROTATION_90 ||
+                    display.rotation == Surface.ROTATION_270
+                val expectsLandscape = if (isQuarterTurn) physicalH > physicalW else physicalW > physicalH
+                val isCurrentlyLandscape = rawWidth > rawHeight
+                if (expectsLandscape != isCurrentlyLandscape) {
+                    val swappedW = rawHeight
+                    val swappedH = rawWidth
+                    rawWidth = swappedW
+                    rawHeight = swappedH
+                }
+            }
+        }
+
+        return rawWidth to rawHeight
     }
 
     private fun ensureNotificationChannel() {
@@ -1368,6 +1574,7 @@ class ScreenShareService : Service() {
         const val ACTION_SET_GAME_VOLUME = "com.tkpverse.cast.action.SET_GAME_VOLUME"
 
         const val EXTRA_MODE = "extra_mode"
+        const val EXTRA_SCREEN_ORIENTATION = "extra_screen_orientation"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_VOLUME = "extra_volume"
@@ -1384,11 +1591,12 @@ class ScreenShareService : Service() {
         private const val DEFAULT_CAMERA_TRACK_NAME = "caster_camera"
         private const val DEFAULT_MIC_TRACK_NAME = "caster_mic"
 
-        // Modo Jugador (sin cambios)
+        // Modo Jugador (techo 720p @ 30 FPS H.264)
         private const val MAX_LONG_SIDE = 1280
         private const val MAX_SHORT_SIDE = 720
         private const val MAX_FPS = 30
         private const val MAX_BITRATE_BPS = 2_500_000
+        private const val ROTATION_DEBOUNCE_MS = 150L
 
         // Modo Caster / Co-Caster
         private const val CASTER_VIDEO_WIDTH = 1280

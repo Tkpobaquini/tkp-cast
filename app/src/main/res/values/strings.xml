@@ -17,6 +17,12 @@
     <string name="mode_desc_caster">Cámara 720p @ 30 FPS + micrófono con feed en vivo del juego. No solicita MediaProjection.</string>
     <string name="mode_desc_co_caster">Solo micrófono con feed en vivo del juego. Sin video ni MediaProjection.</string>
 
+    <string name="label_screen_orientation">Orientación de captura</string>
+    <string name="screen_orientation_auto">Auto</string>
+    <string name="screen_orientation_landscape">Horizontal 16:9</string>
+    <string name="screen_orientation_desc_auto">Ajusta la resolución automáticamente al rotar el teléfono (hasta 720p).</string>
+    <string name="screen_orientation_desc_landscape">Fija 1280×720 (16:9) desde el inicio, ideal para juegos horizontales.</string>
+
     <string name="label_code">Código de transmisión</string>
     <string name="hint_code">Pega el código de un solo uso</string>
     <string name="helper_code">Abre esta app desde la sala en tkpverse.com o pega el código (expira en 60 s).</string>

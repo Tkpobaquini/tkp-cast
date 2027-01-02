@@ -37,6 +37,17 @@ data class MicMeterState(
     val isSpeaking: Boolean = false,
 )
 
+enum class ScreenOrientationMode(val id: String) {
+    AUTO("auto"),
+    FORCE_LANDSCAPE("force_landscape");
+
+    companion object {
+        fun fromId(raw: String?): ScreenOrientationMode {
+            return entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
+        }
+    }
+}
+
 sealed interface CastUiState {
     data class Idle(
         val statusMessage: String? = null,
@@ -111,6 +122,9 @@ object CastSessionStore {
     private val _audioOutputPreference = MutableStateFlow(CastAudioOutputPreference.SPEAKER)
     val audioOutputPreference: StateFlow<CastAudioOutputPreference> = _audioOutputPreference.asStateFlow()
 
+    private val _screenOrientationMode = MutableStateFlow(ScreenOrientationMode.AUTO)
+    val screenOrientationMode: StateFlow<ScreenOrientationMode> = _screenOrientationMode.asStateFlow()
+
     fun setPending(session: PendingCastSession) {
         pendingSession = session
     }
@@ -172,6 +186,10 @@ object CastSessionStore {
 
     fun setAudioOutputPreference(preference: CastAudioOutputPreference) {
         _audioOutputPreference.value = preference
+    }
+
+    fun setScreenOrientationMode(mode: ScreenOrientationMode) {
+        _screenOrientationMode.value = mode
     }
 
     fun resetBoothMedia() {
